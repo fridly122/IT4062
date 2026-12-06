@@ -102,7 +102,10 @@ static void do_login(Conn *c)
     }
 
     char cmd[MAX_LINE], resp[MAX_LINE];
-    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_LOGIN, user, pass);
+    /* Độ dài đã kiểm tra ở trên; "%.*s" giới hạn thêm để compiler biết
+     * chuỗi ghép chắc chắn vừa cmd (tránh cảnh báo -Wformat-truncation) */
+    snprintf(cmd, sizeof(cmd), "%s %.*s %.*s", CMD_LOGIN,
+             MAX_USERNAME - 1, user, MAX_PASSWORD - 1, pass);
     int code = request(c, cmd, resp, sizeof(resp));
 
     if (code == RES_LOGIN_OK)
