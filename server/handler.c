@@ -11,14 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "accounts.h"
 #include "agents.h"
 #include "handler.h"
 #include "log.h"
 #include "protocol.h"
-
-/* TODO commit sau: đọc danh sách tài khoản từ file thay vì viết cứng */
-#define ADMIN_USER  "admin"
-#define ADMIN_PASS  "123456"
 
 #define MAX_TOKENS  8       /* Số từ tối đa trong 1 lệnh (đủ cho mọi lệnh hiện có) */
 
@@ -158,7 +155,7 @@ static void cmd_login(Client *cl, int argc, char *argv[])
         send_response(cl, RES_ALREADY_LOGGED_IN, "ALREADY_LOGGED_IN");
         return;
     }
-    if (strcmp(argv[1], ADMIN_USER) != 0 || strcmp(argv[2], ADMIN_PASS) != 0) {
+    if (!accounts_check(argv[1], argv[2])) {
         write_log("login failed: user '%s' from %s:%d", argv[1], cl->ip, cl->port);
         send_response(cl, RES_WRONG_PASS, "WRONG_PASS");
         return;

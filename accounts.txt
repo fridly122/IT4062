@@ -1,0 +1,4 @@
+# Tài khoản admin của server, mỗi dòng: <username> <password>
+# Username/password: 1-31 ký tự, không có dấu cách.
+# Dòng bắt đầu bằng '#' là chú thích.
+admin 123456

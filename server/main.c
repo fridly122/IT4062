@@ -1,7 +1,8 @@
 /*
  * server/main.c - Server trung tâm, phục vụ nhiều client cùng lúc bằng select()
  *
- * Cách dùng: ./bin/server <port>
+ * Cách dùng: ./bin/server <port> [accounts_file]
+ *   accounts_file: file tài khoản admin, mặc định accounts.txt (xem accounts.h)
  *
  * Ý tưởng: chỉ có 1 tiến trình, 1 luồng. select() chờ đến khi có ít nhất
  * 1 socket "sẵn sàng" (có kết nối mới hoặc có dữ liệu), rồi server xử lý
@@ -19,6 +20,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 
+#include "accounts.h"
 #include "agents.h"
 #include "client.h"
 #include "handler.h"
@@ -28,6 +30,7 @@
 
 #define BACKLOG   16            /* Số kết nối chờ accept tối đa trong hàng đợi */
 #define LOG_FILE  "server.log"
+#define ACCOUNTS_FILE "accounts.txt"    /* File tài khoản admin mặc định */
 
 static Client clients[MAX_CLIENTS];     /* Ô active = 0 là ô trống */
 
@@ -43,8 +46,8 @@ static void on_sigint(int sig)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s <port>\n", prog);
-    fprintf(stderr, "Vi du: %s %d\n", prog, DEFAULT_PORT);
+    fprintf(stderr, "Usage: %s <port> [accounts_file]\n", prog);
+    fprintf(stderr, "Vi du: %s %d %s\n", prog, DEFAULT_PORT, ACCOUNTS_FILE);
 }
 
 /* Tạo socket lắng nghe: socket -> setsockopt -> bind -> listen.
@@ -185,10 +188,11 @@ static void handle_client_data(Client *cl)
 
 int main(int argc, char *argv[])
 {
-    if (argc != 2) {
+    if (argc != 2 && argc != 3) {
         print_usage(argv[0]);
         return 1;
     }
+    const char *accounts_file = argc == 3 ? argv[2] : ACCOUNTS_FILE;
 
     char *end;
     long port = strtol(argv[1], &end, 10);
@@ -209,12 +213,25 @@ int main(int argc, char *argv[])
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
 
+    /* Đọc tài khoản admin trước khi mở port: không có tài khoản nào
+     * thì không admin nào đăng nhập được, nên dừng luôn và báo lỗi. */
+    int n_accounts = accounts_load(accounts_file);
+    if (n_accounts < 0) {
+        fprintf(stderr, "[server] khong mo duoc file tai khoan: %s\n", accounts_file);
+        return 1;
+    }
+    if (n_accounts == 0) {
+        fprintf(stderr, "[server] file %s khong co tai khoan hop le nao\n", accounts_file);
+        return 1;
+    }
+
     int listen_fd = create_listen_socket((int)port);
     if (listen_fd < 0)
         return 1;
 
     log_open(LOG_FILE);
     write_log("[server] starting on port %ld...", port);
+    write_log("[server] loaded %d admin account(s) from %s", n_accounts, accounts_file);
 
     while (running) {
         /*
