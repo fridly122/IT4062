@@ -65,6 +65,25 @@ static int connect_server(const char *ip, int port)
     return fd;
 }
 
+/* Ký tự được phép trong hostname theo giao thức: chữ, số, '-', '_', '.' */
+static int hostname_char_ok(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+}
+
+/* Hostname người dùng truyền vào có hợp lệ không: 1..63 ký tự cho phép */
+static int valid_hostname(const char *s)
+{
+    size_t n = strlen(s);
+    if (n < 1 || n >= MAX_HOSTNAME)
+        return 0;
+    for (; *s; s++)
+        if (!hostname_char_ok(*s))
+            return 0;
+    return 1;
+}
+
 /* Lấy hostname của máy, sửa cho hợp lệ theo giao thức:
  * tối đa 63 ký tự, ký tự lạ (ngoài chữ, số, - _ .) đổi thành '-'. */
 static void get_hostname(char *out, int size)
@@ -74,10 +93,7 @@ static void get_hostname(char *out, int size)
     out[size - 1] = '\0';   /* gethostname có thể không thêm '\0' nếu tên quá dài */
 
     for (char *p = out; *p; p++) {
-        char ch = *p;
-        int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                 (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
-        if (!ok)
+        if (!hostname_char_ok(*p))
             *p = '-';
     }
 }
@@ -138,9 +154,16 @@ int main(int argc, char *argv[])
     srand((unsigned)(time(NULL) ^ getpid()));   /* Mỗi agent 1 dãy số ngẫu nhiên khác */
 
     char hostname[MAX_HOSTNAME];
-    if (argc == 4)
+    if (argc == 4) {
+        /* Báo lỗi ngay thay vì kết nối rồi mới bị server trả 201 BAD_SYNTAX */
+        if (!valid_hostname(argv[3])) {
+            fprintf(stderr, "[agent] hostname khong hop le: %s\n", argv[3]);
+            fprintf(stderr, "        (1-%d ky tu, chi gom chu, so, '-', '_', '.')\n",
+                    MAX_HOSTNAME - 1);
+            return 1;
+        }
         snprintf(hostname, sizeof(hostname), "%s", argv[3]);
-    else
+    } else
         get_hostname(hostname, sizeof(hostname));
 
     printf("[agent] connecting to %s:%ld...\n", server_ip, port);
