@@ -42,13 +42,17 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 .
 ├── common/     # Code dùng chung: giao thức, truyền dòng, log
 ├── server/     # Mã nguồn server
-│   └── main.c
+│   ├── main.c      # Vòng lặp select(), quản lý kết nối
+│   ├── handler.c   # Xử lý từng lệnh của giao thức
+│   ├── agents.c    # Danh sách máy (online/offline, CPU, RAM)
+│   └── accounts.c  # Đọc tài khoản admin từ file
 ├── agent/      # Mã nguồn agent
 │   └── main.c
 ├── admin/      # Mã nguồn admin
 │   └── main.c
 ├── tests/      # Chương trình kiểm thử (make test)
 ├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
+├── accounts.txt  # Tài khoản admin của server
 ├── Makefile
 ├── README.md
 └── .gitignore
@@ -68,14 +72,20 @@ make clean      # xoá thư mục bin/
 ## Chạy
 
 ```bash
-./bin/server <port>                  # vd: ./bin/server 5500
+./bin/server <port> [accounts_file]  # vd: ./bin/server 5500
 ./bin/agent  <server_ip> <port> [hostname]  # vd: ./bin/agent 127.0.0.1 5500
 ./bin/admin  <server_ip> <port>      # vd: ./bin/admin 127.0.0.1 5500
 ```
 
 - `agent`: `hostname` tuỳ chọn, mặc định lấy tên máy (`gethostname`). Chỉ cần truyền khi chạy
   nhiều agent trên cùng 1 máy, vì server không cho 2 agent online trùng hostname.
-- `admin`: tài khoản tạm thời là `admin` / `123456`.
+- `server`: đọc tài khoản admin từ `accounts.txt` (hoặc file truyền vào), mỗi dòng
+  `<username> <password>`, dòng bắt đầu bằng `#` là chú thích. Không đọc được file thì
+  server báo lỗi và không chạy. Vì đường dẫn mặc định tính từ thư mục đang chạy lệnh,
+  hãy chạy server từ thư mục gốc của project.
+- `agent`: trên Linux gửi % CPU và % RAM thật (đọc `/proc/stat`, `/proc/meminfo`);
+  trên macOS không có `/proc` nên dùng số ngẫu nhiên để demo.
+- `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`.
 
 Server ghi log ra màn hình và vào file `server.log` (trong thư mục đang chạy lệnh).
 Nhấn `Ctrl+C` để tắt server.

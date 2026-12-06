@@ -155,7 +155,8 @@ không (201) → có quyền / đúng trạng thái không (3xx) → thực hi�
 
 - **Ai gửi:** admin, ngay sau khi kết nối.
 - **Cú pháp:** `LOGIN <username> <password>`
-- **Ý nghĩa:** xác thực quản trị viên. Hiện tại server dùng 1 tài khoản viết cứng `admin` / `123456` (sẽ đổi sang đọc từ file).
+- **Ý nghĩa:** xác thực quản trị viên. Server đọc danh sách tài khoản từ file khi khởi động
+  (mặc định `accounts.txt`, mỗi dòng `<username> <password>`); file mẫu có tài khoản `admin` / `123456`.
   Mật khẩu gửi dạng rõ (plain text) — đây là giới hạn đã biết của bài tập, chưa mã hoá.
 - **Phản hồi:**
   - `110 LOGIN_OK <username>`
