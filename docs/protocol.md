@@ -30,7 +30,8 @@ Hai file phải luôn khớp nhau.
   - Tên lệnh viết **HOA** và phân biệt hoa/thường (`hello` là lệnh không tồn tại).
   - Tham số **không chứa dấu cách**, trừ **tham số cuối** của `NOTIFY`, `EXEC`, `OUT` và `JOB`
     (đánh dấu `...` trong cú pháp): đó là **phần còn lại của dòng**, được chứa dấu cách.
-    Phần này không được chứa ký tự điều khiển (mã < 32, vd tab), được phép chứa UTF-8.
+    Với `NOTIFY`/`EXEC`, phần này không được chứa ký tự điều khiển (mã < 32 hoặc 127, vd tab),
+    được phép chứa UTF-8. Với `OUT`, server không kiểm tra (agent nên đổi tab thành dấu cách).
 - Dòng rỗng (chỉ có `\r\n`) bị server bỏ qua, không phản hồi.
 
 > Vì TCP là luồng byte (stream), một lần `recv()` có thể nhận được nửa dòng hoặc nhiều dòng.

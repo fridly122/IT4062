@@ -37,4 +37,9 @@ typedef struct {
     char username[MAX_USERNAME];
 } Client;
 
+/* Mảng tất cả kết nối, định nghĩa trong server/main.c.
+ * extern: khai báo để các file khác (handler.c, jobs.c) dùng chung mảng này.
+ * Vị trí của 1 client trong mảng (slot) = cl - clients. */
+extern Client clients[MAX_CLIENTS];
+
 #endif /* CLIENT_H */

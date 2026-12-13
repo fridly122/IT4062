@@ -24,6 +24,7 @@
 #include "agents.h"
 #include "client.h"
 #include "handler.h"
+#include "jobs.h"
 #include "log.h"
 #include "protocol.h"
 #include "stream.h"
@@ -32,7 +33,7 @@
 #define LOG_FILE  "server.log"
 #define ACCOUNTS_FILE "accounts.txt"    /* File tài khoản admin mặc định */
 
-static Client clients[MAX_CLIENTS];     /* Ô active = 0 là ô trống */
+Client clients[MAX_CLIENTS];            /* Ô active = 0 là ô trống (xem client.h) */
 
 /* Đổi thành 0 khi nhấn Ctrl+C để thoát vòng lặp chính gọn gàng.
  * volatile sig_atomic_t: kiểu an toàn để sửa trong signal handler. */
@@ -93,17 +94,27 @@ static void close_client(Client *cl, const char *reason)
 {
     write_log("disconnect %s:%d (%s)", cl->ip, cl->port, reason);
 
-    /* Kết nối của agent bị đóng -> máy chuyển offline (vẫn giữ trong danh sách) */
-    if (cl->type == CLIENT_AGENT)
+    int slot = (int)(cl - clients);     /* Vị trí của client trong mảng */
+
+    /* Kết nối của agent bị đóng -> máy chuyển offline (vẫn giữ trong danh sách),
+     * job đang chạy trên máy đó kết thúc với 306 AGENT_OFFLINE */
+    if (cl->type == CLIENT_AGENT) {
         agent_set_offline(cl->agent_idx, reason);
+        jobs_on_agent_closed(slot);
+    }
+    /* Admin thoát -> huỷ job đang chờ của admin đó */
+    if (cl->type == CLIENT_ADMIN)
+        jobs_on_admin_closed(slot);
 
     close(cl->conn.fd);
     cl->active = 0;
 }
 
-/* Gọi mỗi vòng lặp (ít nhất 1 lần/giây): agent nào quá AGENT_TIMEOUT giây
- * không gửi heartbeat thì coi như đã chết -> đóng kết nối, chuyển offline. */
-static void check_agent_timeouts(void)
+/* Gọi mỗi vòng lặp (ít nhất 1 lần/giây):
+ *   - agent nào quá AGENT_TIMEOUT giây không gửi heartbeat thì coi như đã chết
+ *     -> đóng kết nối, chuyển offline;
+ *   - job nào quá JOB_TIMEOUT giây chưa có kết quả -> trả 502 cho admin. */
+static void check_timeouts(void)
 {
     time_t now = time(NULL);
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -113,6 +124,7 @@ static void check_agent_timeouts(void)
         if (now - agent_get(cl->agent_idx)->last_heartbeat > AGENT_TIMEOUT)
             close_client(cl, "heartbeat timeout");
     }
+    jobs_check_timeouts(now);
 }
 
 /* Có kết nối mới trên socket lắng nghe: accept và lưu vào ô trống */
@@ -297,7 +309,7 @@ int main(int argc, char *argv[])
         /* Kiểm tra timeout SAU khi xử lý xong readfds: nếu đóng socket trước,
          * accept() có thể cấp lại đúng số fd đó cho client mới, và FD_ISSET
          * cũ sẽ làm server đọc nhầm (recv bị chặn). */
-        check_agent_timeouts();
+        check_timeouts();
     }
 
     /* Dọn dẹp khi thoát */

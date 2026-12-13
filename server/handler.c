@@ -2,7 +2,8 @@
  * server/handler.c - Xử lý lệnh của client (xem docs/protocol.md)
  *
  * Thứ tự kiểm tra mỗi lệnh (protocol.md mục 2):
- *   lệnh có tồn tại? (200) -> đúng cú pháp? (201) -> đúng quyền/trạng thái? (3xx) -> thực hiện
+ *   lệnh có tồn tại? (200) -> admin đang chờ job? (308) -> đúng cú pháp? (201)
+ *   -> đúng quyền/trạng thái? (3xx) -> thực hiện
  */
 
 #include <arpa/inet.h>
@@ -14,6 +15,7 @@
 #include "accounts.h"
 #include "agents.h"
 #include "handler.h"
+#include "jobs.h"
 #include "log.h"
 #include "protocol.h"
 
@@ -73,16 +75,21 @@ static int parse_percent(const char *s, const char *prefix, int *value)
 
 /* Tách line thành các từ, cách nhau bởi ĐÚNG 1 dấu cách.
  * buf: bản sao của line (sẽ bị sửa: dấu cách được thay bằng '\0').
+ * max: số từ tối đa.
+ * rest: 1 nếu từ thứ max là "phần còn lại của dòng" (được chứa dấu cách),
+ *       dùng cho NOTIFY, EXEC, OUT (protocol.md mục 1.1).
  * Trả số từ; trả -1 nếu có từ rỗng (2 dấu cách liền nhau, cách ở đầu/cuối)
- * hoặc nhiều hơn MAX_TOKENS từ. */
-static int split_tokens(char *buf, char *argv[])
+ * hoặc nhiều hơn max từ. */
+static int split_tokens(char *buf, char *argv[], int max, int rest)
 {
     int argc = 0;
     char *p = buf;
     for (;;) {
-        if (argc == MAX_TOKENS)
+        if (argc == max)
             return -1;
         argv[argc++] = p;
+        if (rest && argc == max)    /* Từ cuối: giữ nguyên phần còn lại */
+            break;
         char *space = strchr(p, ' ');
         if (space == NULL)
             break;
@@ -93,6 +100,43 @@ static int split_tokens(char *buf, char *argv[])
         if (argv[i][0] == '\0')
             return -1;
     return argc;
+}
+
+/* Nội dung NOTIFY/EXEC: không rỗng, không có ký tự điều khiển (mã < 32 hoặc 127).
+ * Byte >= 128 (UTF-8, vd tiếng Việt) được phép. */
+static int valid_text(const char *s)
+{
+    if (s[0] == '\0')
+        return 0;
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch < 32 || ch == 127)
+            return 0;
+    }
+    return 1;
+}
+
+/* Số nguyên dương 1..9 chữ số (job_id). Trả giá trị, hoặc -1 nếu sai. */
+static int parse_job_id(const char *s)
+{
+    int n = (int)strlen(s);
+    if (n < 1 || n > 9)
+        return -1;
+    for (int i = 0; i < n; i++)
+        if (!isdigit((unsigned char)s[i]))
+            return -1;
+    int v = atoi(s);
+    return v > 0 ? v : -1;
+}
+
+/* Vị trí trong clients[] của kết nối agent đang giữ máy agent_idx, hoặc -1 */
+static int find_agent_slot(int agent_idx)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].active && clients[i].type == CLIENT_AGENT &&
+            clients[i].agent_idx == agent_idx)
+            return i;
+    return -1;
 }
 
 /* ==================== Xử lý từng lệnh ==================== */
@@ -201,6 +245,111 @@ static void cmd_list_agents(Client *cl, int argc)
     agent_send_list(cl->conn.fd);
 }
 
+/* NOTIFY <host> <nội dung...> | PS <host> | POWER <host> shutdown|reboot |
+ * EXEC <host> <câu lệnh...>
+ * Tạo job, gửi "JOB <id> <loại> [tham số]" xuống agent. Admin CHƯA nhận phản hồi:
+ * kết quả được gửi khi agent trả END (xem jobs.c). */
+static void cmd_control(Client *cl, int argc, char *argv[])
+{
+    const char *type = argv[0];
+    const char *arg = argc == 3 ? argv[2] : NULL;   /* Tham số gửi kèm cho agent */
+
+    /* Cú pháp riêng từng lệnh */
+    int ok;
+    if (strcmp(type, CMD_NOTIFY) == 0 || strcmp(type, CMD_EXEC) == 0)
+        ok = argc == 3 && valid_text(arg);
+    else if (strcmp(type, CMD_PS) == 0)
+        ok = argc == 2;
+    else    /* POWER */
+        ok = argc == 3 && (strcmp(arg, POWER_SHUTDOWN) == 0 ||
+                           strcmp(arg, POWER_REBOOT) == 0);
+
+    /* Dòng "JOB <id> <loại> <tham số>" phải vừa MAX_LINE (id tối đa 9 chữ số) */
+    size_t job_len = strlen("JOB 123456789 ") + strlen(type) +
+                     (arg ? 1 + strlen(arg) : 0) + 2;
+    if (!ok || !valid_hostname(argv[1]) || job_len > MAX_LINE) {
+        send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    if (!cl->logged_in) {
+        send_response(cl, RES_NOT_LOGGED_IN, "NOT_LOGGED_IN");
+        return;
+    }
+
+    int idx = agent_find(argv[1]);
+    if (idx < 0) {
+        send_response(cl, RES_AGENT_NOT_FOUND, "AGENT_NOT_FOUND");
+        return;
+    }
+    int agent_slot = find_agent_slot(idx);
+    if (!agent_get(idx)->online || agent_slot < 0) {
+        send_response(cl, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+        return;
+    }
+
+    Job *job = job_create((int)(cl - clients), agent_slot, type, argv[1]);
+    if (job == NULL) {
+        send_response(cl, RES_SERVER_ERR, "SERVER_ERR");
+        return;
+    }
+
+    char line[MAX_LINE];
+    if (arg != NULL)
+        snprintf(line, sizeof(line), "%s %d %s %s", CMD_JOB, job->id, type, arg);
+    else
+        snprintf(line, sizeof(line), "%s %d %s", CMD_JOB, job->id, type);
+
+    /* Ghi log mọi lệnh điều khiển (EXEC ghi đầy đủ câu lệnh) */
+    write_log("admin '%s' -> %s: %s%s%s (job #%d)", cl->username, argv[1], type,
+              arg ? " " : "", arg ? arg : "", job->id);
+
+    if (send_line(clients[agent_slot].conn.fd, line) < 0)
+        job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+}
+
+/* OUT <job_id> [<1 dòng output...>] — thành công thì KHÔNG phản hồi */
+static void cmd_out(Client *cl, int argc, char *argv[])
+{
+    int id = argc >= 2 ? parse_job_id(argv[1]) : -1;
+    if (argc < 2 || id < 0) {
+        send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    if (cl->type != CLIENT_AGENT) {
+        send_response(cl, RES_NOT_REGISTERED, "NOT_REGISTERED");
+        return;
+    }
+    /* Job đã xong/quá hạn/bị huỷ, hoặc không phải của agent này: bỏ qua */
+    Job *job = job_find(id);
+    if (job == NULL || job->agent_slot != (int)(cl - clients))
+        return;
+    job_add_line(job, argc == 3 ? argv[2] : "");    /* "OUT <id>" = dòng trống */
+}
+
+/* END <job_id> <mã> <TÊN_MÃ> — thành công thì KHÔNG phản hồi */
+static void cmd_end(Client *cl, int argc, char *argv[])
+{
+    int id = argc == 4 ? parse_job_id(argv[1]) : -1;
+    int code_ok = argc == 4 && strlen(argv[2]) == 3 &&
+                  isdigit((unsigned char)argv[2][0]) &&
+                  isdigit((unsigned char)argv[2][1]) &&
+                  isdigit((unsigned char)argv[2][2]);
+    if (id < 0 || !code_ok) {
+        send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    if (cl->type != CLIENT_AGENT) {
+        send_response(cl, RES_NOT_REGISTERED, "NOT_REGISTERED");
+        return;
+    }
+    Job *job = job_find(id);
+    if (job == NULL || job->agent_slot != (int)(cl - clients)) {
+        write_log("%s:%d -> END for unknown job #%d, ignored", cl->ip, cl->port, id);
+        return;
+    }
+    job_finish(job, atoi(argv[2]), argv[3]);
+}
+
 /* ==================== Hàm chính ==================== */
 
 int handle_line(Client *cl, const char *line)
@@ -209,28 +358,48 @@ int handle_line(Client *cl, const char *line)
     if (line[0] == '\0')
         return HANDLE_KEEP;
 
-    /* Tách thành các từ: argv[0] là tên lệnh */
-    char buf[MAX_LINE];
-    char *argv[MAX_TOKENS];
-    snprintf(buf, sizeof(buf), "%s", line);
-    int argc = split_tokens(buf, argv);
+    /* Tên lệnh = phần trước dấu cách đầu tiên */
+    char cmd[MAX_LINE];
+    size_t cmd_len = strcspn(line, " ");
+    memcpy(cmd, line, cmd_len);
+    cmd[cmd_len] = '\0';
 
-    /* Ghi log lệnh nhận được. Không log HEARTBEAT (5 giây/lần, quá nhiều)
-     * và không bao giờ ghi mật khẩu của LOGIN vào log. */
-    if (strcmp(argv[0], CMD_LOGIN) == 0)
+    /* Ghi log lệnh nhận được. Không log HEARTBEAT/OUT/END (quá nhiều; kết quả job
+     * được ghi riêng trong jobs.c), và không bao giờ ghi mật khẩu của LOGIN. */
+    if (strcmp(cmd, CMD_LOGIN) == 0)
         write_log("%s:%d -> LOGIN ...", cl->ip, cl->port);
-    else if (strcmp(argv[0], CMD_HEARTBEAT) != 0)
+    else if (strcmp(cmd, CMD_HEARTBEAT) != 0 && strcmp(cmd, CMD_OUT) != 0 &&
+             strcmp(cmd, CMD_END) != 0)
         write_log("%s:%d -> %s", cl->ip, cl->port, line);
 
-    /* Kiểm tra lệnh có tồn tại không trước, rồi mới đến cú pháp */
-    const char *cmd = argv[0];
-    int known = strcmp(cmd, CMD_HELLO) == 0 || strcmp(cmd, CMD_HEARTBEAT) == 0 ||
+    /* 1. Lệnh có tồn tại không */
+    int is_control = strcmp(cmd, CMD_NOTIFY) == 0 || strcmp(cmd, CMD_PS) == 0 ||
+                     strcmp(cmd, CMD_POWER) == 0 || strcmp(cmd, CMD_EXEC) == 0;
+    int known = is_control ||
+                strcmp(cmd, CMD_HELLO) == 0 || strcmp(cmd, CMD_HEARTBEAT) == 0 ||
+                strcmp(cmd, CMD_OUT) == 0 || strcmp(cmd, CMD_END) == 0 ||
                 strcmp(cmd, CMD_LOGIN) == 0 || strcmp(cmd, CMD_LOGOUT) == 0 ||
                 strcmp(cmd, CMD_LIST_AGENTS) == 0 || strcmp(cmd, CMD_QUIT) == 0;
     if (!known) {
         send_response(cl, RES_UNKNOWN_CMD, "UNKNOWN_CMD");
         return HANDLE_KEEP;
     }
+
+    /* 2. Admin đang chờ kết quả job thì chỉ được QUIT */
+    if (cl->type == CLIENT_ADMIN && strcmp(cmd, CMD_QUIT) != 0 &&
+        job_of_admin((int)(cl - clients)) != NULL) {
+        send_response(cl, RES_BUSY, "BUSY");
+        return HANDLE_KEEP;
+    }
+
+    /* 3. Tách thành các từ: argv[0] là tên lệnh.
+     * NOTIFY/EXEC/OUT: từ thứ 3 là phần còn lại của dòng (được chứa dấu cách). */
+    char buf[MAX_LINE];
+    char *argv[MAX_TOKENS];
+    snprintf(buf, sizeof(buf), "%s", line);
+    int rest = strcmp(cmd, CMD_NOTIFY) == 0 || strcmp(cmd, CMD_EXEC) == 0 ||
+               strcmp(cmd, CMD_OUT) == 0;
+    int argc = split_tokens(buf, argv, rest ? 3 : MAX_TOKENS, rest);
     if (argc < 0) {     /* Có từ rỗng hoặc quá nhiều từ */
         send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
         return HANDLE_KEEP;
@@ -240,12 +409,18 @@ int handle_line(Client *cl, const char *line)
         cmd_hello(cl, argc, argv);
     else if (strcmp(cmd, CMD_HEARTBEAT) == 0)
         cmd_heartbeat(cl, argc, argv);
+    else if (strcmp(cmd, CMD_OUT) == 0)
+        cmd_out(cl, argc, argv);
+    else if (strcmp(cmd, CMD_END) == 0)
+        cmd_end(cl, argc, argv);
     else if (strcmp(cmd, CMD_LOGIN) == 0)
         cmd_login(cl, argc, argv);
     else if (strcmp(cmd, CMD_LOGOUT) == 0)
         cmd_logout(cl, argc);
     else if (strcmp(cmd, CMD_LIST_AGENTS) == 0)
         cmd_list_agents(cl, argc);
+    else if (is_control)
+        cmd_control(cl, argc, argv);
     else if (strcmp(cmd, CMD_QUIT) == 0) {
         if (argc != 1) {
             send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
