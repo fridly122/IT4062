@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""
+tests/integration_test.py - Kiểm thử tích hợp cho server (chạy: make itest)
+
+Script tự bật bin/server trên 1 port trống (trong thư mục tạm, kèm file tài khoản riêng),
+rồi đóng vai agent và admin qua socket để kiểm tra giao thức (docs/protocol.md):
+  - lệnh cơ bản: HELLO, HEARTBEAT, LOGIN, LOGOUT, LIST_AGENTS (nhiều dòng), QUIT
+  - lệnh điều khiển: NOTIFY, PS, POWER, EXEC -> JOB/OUT/END -> 130 RESULT
+  - các lỗi: 305, 306, 307, 308, 502, agent mất kết nối giữa job...
+
+Agent ở đây là agent GIẢ LẬP (FakeAgent): tự trả lời JOB theo kịch bản của từng test,
+nên kiểm thử được server độc lập với agent thật. Agent thật (bin/agent) chỉ dùng để
+kiểm tra đăng ký + heartbeat.
+
+Chỉ dùng thư viện chuẩn của Python 3. In PASS/FAIL từng trường hợp, trả mã 1 nếu có FAIL.
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "bin")
+TIMEOUT = 3          # Giây chờ 1 dòng phản hồi bình thường
+JOB_TIMEOUT = 10     # Phải khớp JOB_TIMEOUT trong common/protocol.h
+MAX_JOB_LINES = 200  # Phải khớp MAX_JOB_LINES trong common/protocol.h
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print(("PASS" if ok else "FAIL") + "  " + name + ("" if ok else "   -> " + detail))
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class Conn:
+    """1 kết nối TCP tới server, gửi/nhận theo dòng "\\r\\n"."""
+
+    def __init__(self, port):
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT)
+        self.buf = b""
+
+    def send(self, line):
+        self.sock.sendall(line.encode() + b"\r\n")
+
+    def recv(self, timeout=TIMEOUT):
+        """Trả 1 dòng (không có \\r\\n); None nếu server đóng kết nối; "(timeout)" nếu hết giờ."""
+        self.sock.settimeout(timeout)
+        try:
+            while b"\r\n" not in self.buf:
+                data = self.sock.recv(4096)
+                if not data:
+                    return None
+                self.buf += data
+        except socket.timeout:
+            return "(timeout)"
+        line, self.buf = self.buf.split(b"\r\n", 1)
+        return line.decode(errors="replace")
+
+    def req(self, line, timeout=TIMEOUT):
+        self.send(line)
+        return self.recv(timeout)
+
+    def recv_multi(self, timeout=TIMEOUT):
+        """Đọc phản hồi nhiều dòng: trả (dòng đầu, [n dòng dữ liệu])."""
+        head = self.recv(timeout)
+        if head is None or head == "(timeout)":
+            return head, []
+        parts = head.split(" ")
+        lines = []
+        if len(parts) == 3 and parts[0] in ("120", "130"):
+            for _ in range(int(parts[2])):
+                lines.append(self.recv())
+        return head, lines
+
+    def close(self):
+        self.sock.close()
+
+
+class FakeAgent(Conn):
+    """Agent giả lập: HELLO rồi trả lời JOB theo ý test."""
+
+    def __init__(self, port, hostname):
+        super().__init__(port)
+        self.hostname = hostname
+        self.hello_reply = self.req("HELLO AGENT %s 10.0.0.%d" % (hostname, len(hostname)))
+
+    def heartbeat(self, cpu, ram):
+        self.send("HEARTBEAT %s cpu=%d ram=%d" % (self.hostname, cpu, ram))
+
+    def get_job(self):
+        """Đọc 1 dòng JOB, trả (id, phần còn lại sau id) hoặc (None, dòng)."""
+        line = self.recv()
+        if line and line.startswith("JOB "):
+            _, job_id, rest = line.split(" ", 2)
+            return job_id, rest
+        return None, line
+
+    def reply(self, job_id, outputs, code="100 OK"):
+        for out in outputs:
+            self.send(("OUT %s %s" % (job_id, out)) if out else ("OUT %s" % job_id))
+        self.send("END %s %s" % (job_id, code))
+
+
+def admin(port, login=True):
+    a = Conn(port)
+    if login:
+        a.req("LOGIN admin 123456")
+    return a
+
+
+def main():
+    if not os.path.exists(os.path.join(BIN, "server")):
+        print("Chua build: chay 'make' truoc")
+        return 1
+
+    tmp = tempfile.mkdtemp(prefix="itest-")
+    with open(os.path.join(tmp, "accounts.txt"), "w") as f:
+        f.write("admin 123456\ngv01 matkhau\n")
+    port = free_port()
+    server = subprocess.Popen([os.path.join(BIN, "server"), str(port), "accounts.txt"],
+                              cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    real_agent = None
+    try:
+        # Chờ server mở port
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        run_tests(port)
+
+        # Agent thật: đăng ký và gửi heartbeat được với server mới
+        real_agent = subprocess.Popen([os.path.join(BIN, "agent"), "127.0.0.1", str(port), "real01"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        time.sleep(0.8)
+        a = admin(port)
+        a.send("LIST_AGENTS")
+        head, lines = a.recv_multi()
+        row = [l for l in lines if l.startswith("real01 ")]
+        check("agent that (bin/agent) dang ky + heartbeat, hien online",
+              bool(row) and row[0].split(" ")[1] == "online" and row[0].split(" ")[2] != "-",
+              repr(row))
+        a.close()
+
+        check("server van chay sau toan bo test", server.poll() is None, "server da thoat")
+    finally:
+        if real_agent:
+            real_agent.terminate()
+        server.terminate()
+        server.wait()
+        log = open(os.path.join(tmp, "server.log")).read() if os.path.exists(
+            os.path.join(tmp, "server.log")) else ""
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    check("server.log khong chua mat khau", "123456" not in log and "matkhau" not in log)
+    check("server.log ghi day du cau lenh EXEC", "EXEC pc01 ls -la /tmp" in log)
+
+    failed = results.count(False)
+    print("\n%d/%d PASS" % (len(results) - failed, len(results)))
+    return 1 if failed else 0
+
+
+def run_tests(port):
+    # ---------- Lệnh cơ bản ----------
+    pc01 = FakeAgent(port, "pc01")
+    check("HELLO -> 100 OK", pc01.hello_reply == "100 OK", repr(pc01.hello_reply))
+    pc01.heartbeat(23, 61)
+    pc02 = FakeAgent(port, "pc02")
+    pc02.req("QUIT")                                  # pc02 thành offline
+    pc02.close()
+
+    a = admin(port, login=False)
+    check("LIST khi chua dang nhap -> 300", a.req("LIST_AGENTS") == "300 NOT_LOGGED_IN")
+    check("LOGIN sai -> 301", a.req("LOGIN admin sai") == "301 WRONG_PASS")
+    check("LOGIN tai khoan thu 2 trong file -> 110", a.req("LOGIN gv01 matkhau") == "110 LOGIN_OK gv01")
+    a.send("LIST_AGENTS")
+    head, lines = a.recv_multi()
+    check("LIST_AGENTS -> 120 LIST 2 + 2 dong", head == "120 LIST 2" and len(lines) == 2,
+          repr((head, lines)))
+    rows = {l.split(" ")[0]: l.split(" ") for l in lines if l}
+    check("dong LIST: pc01 online 23 61 <ip> <giay>",
+          rows.get("pc01", [])[:5] == ["pc01", "online", "23", "61", "10.0.0.4"], repr(rows.get("pc01")))
+    check("dong LIST: pc02 offline - -", rows.get("pc02", [])[:4] == ["pc02", "offline", "-", "-"],
+          repr(rows.get("pc02")))
+    check("LIST_AGENTS co tham so thua -> 201", a.req("LIST_AGENTS x") == "201 BAD_SYNTAX")
+
+    # ---------- Lỗi chung của lệnh điều khiển ----------
+    n = Conn(port)
+    check("NOTIFY khi chua dang nhap -> 300", n.req("NOTIFY pc01 hi") == "300 NOT_LOGGED_IN")
+    n.close()
+    check("NOTIFY may chua biet -> 305", a.req("NOTIFY pc99 hi") == "305 AGENT_NOT_FOUND")
+    check("NOTIFY may offline -> 306", a.req("NOTIFY pc02 hi") == "306 AGENT_OFFLINE")
+    check("NOTIFY thieu noi dung -> 201", a.req("NOTIFY pc01") == "201 BAD_SYNTAX")
+    check("NOTIFY noi dung co tab -> 201", a.req("NOTIFY pc01 a\tb") == "201 BAD_SYNTAX")
+    check("NOTIFY hostname sai -> 201", a.req("NOTIFY pc/01 hi") == "201 BAD_SYNTAX")
+    check("PS co tham so thua -> 201", a.req("PS pc01 x") == "201 BAD_SYNTAX")
+    check("POWER tham so la -> 201", a.req("POWER pc01 explode") == "201 BAD_SYNTAX")
+    check("EXEC thieu cau lenh -> 201", a.req("EXEC pc01") == "201 BAD_SYNTAX")
+    check("NOTIFY qua dai (dong JOB vuot MAX_LINE) -> 201",
+          a.req("NOTIFY pc01 " + "x" * 1005) == "201 BAD_SYNTAX")
+    check("OUT tu ket noi khong phai agent -> 303", a.req("OUT 1 hello") == "303 NOT_REGISTERED")
+
+    # ---------- NOTIFY: nội dung nhiều từ, giữ nguyên dấu cách ----------
+    text = "Het gio  thuc hanh, vui long luu bai: a b c d e f g h i j"
+    a.send("NOTIFY pc01 " + text)
+    job_id, rest = pc01.get_job()
+    check("NOTIFY -> agent nhan 'JOB <id> NOTIFY <noi dung>' nguyen van",
+          job_id is not None and rest == "NOTIFY " + text, repr(rest))
+    pc01.reply(job_id, ["da hien thong bao"])
+    head, lines = a.recv_multi()
+    check("NOTIFY -> admin nhan 130 RESULT 1", head == "130 RESULT 1" and lines == ["da hien thong bao"],
+          repr((head, lines)))
+
+    # ---------- PS: nhiều dòng, có dòng trống ----------
+    a.send("PS pc01")
+    job_id, rest = pc01.get_job()
+    check("PS -> agent nhan 'JOB <id> PS'", rest == "PS", repr(rest))
+    pc01.reply(job_id, ["  PID %CPU COMMAND", " 1234 35.0 firefox", "", " 99 0.1 sh"])
+    head, lines = a.recv_multi()
+    check("PS -> 130 RESULT 4, giu dong trong va dau cach",
+          head == "130 RESULT 4" and lines == ["  PID %CPU COMMAND", " 1234 35.0 firefox", "", " 99 0.1 sh"],
+          repr((head, lines)))
+
+    # ---------- POWER ----------
+    a.send("POWER pc01 reboot")
+    job_id, rest = pc01.get_job()
+    check("POWER -> agent nhan 'JOB <id> POWER reboot'", rest == "POWER reboot", repr(rest))
+    pc01.reply(job_id, ["SIMULATED reboot"])
+    head, lines = a.recv_multi()
+    check("POWER -> 130 RESULT 1", head == "130 RESULT 1" and lines == ["SIMULATED reboot"])
+
+    # ---------- EXEC bị agent từ chối ----------
+    a.send("EXEC pc01 ls -la /tmp")
+    job_id, rest = pc01.get_job()
+    check("EXEC -> agent nhan cau lenh nguyen van", rest == "EXEC ls -la /tmp", repr(rest))
+    pc01.reply(job_id, ["output nay phai bi bo"], code="307 FORBIDDEN")
+    check("agent tra END 307 -> admin nhan 307 FORBIDDEN (khong kem output)",
+          a.recv() == "307 FORBIDDEN")
+    check("sau do admin gui lenh khac binh thuong", a.req("LIST_AGENTS").startswith("120 LIST"))
+    while a.recv(0.3) not in (None, "(timeout)"):     # Bỏ các dòng còn lại của LIST
+        pass
+
+    # ---------- BUSY ----------
+    a.send("PS pc01")
+    job_id, _ = pc01.get_job()
+    check("dang cho job, gui LIST -> 308 BUSY", a.req("LIST_AGENTS") == "308 BUSY")
+    check("dang cho job, gui PS -> 308 BUSY", a.req("PS pc01") == "308 BUSY")
+    check("agent khong nhan JOB thu 2 khi admin BUSY", pc01.recv(0.5) == "(timeout)")
+    pc01.reply(job_id, [])
+    head, lines = a.recv_multi()
+    check("job xong voi 0 dong output -> 130 RESULT 0", head == "130 RESULT 0" and lines == [])
+
+    # ---------- OUT/END lạ bị bỏ qua, không phản hồi ----------
+    pc01.send("OUT 999999 rac")
+    pc01.send("END 999999 100 OK")
+    check("OUT/END cho job khong ton tai -> bo qua, khong phan hoi", pc01.recv(0.5) == "(timeout)")
+    check("END sai dinh dang -> 201", pc01.req("END 1 abc OK") == "201 BAD_SYNTAX")
+
+    # ---------- Output quá MAX_JOB_LINES ----------
+    a.send("PS pc01")
+    job_id, _ = pc01.get_job()
+    pc01.reply(job_id, ["dong %d" % i for i in range(MAX_JOB_LINES + 50)])
+    head, lines = a.recv_multi()
+    check("output %d dong -> giu %d + 1 dong bao bi cat" % (MAX_JOB_LINES + 50, MAX_JOB_LINES),
+          head == "130 RESULT %d" % (MAX_JOB_LINES + 1) and lines[-1].startswith("... (output bi cat"),
+          repr(head))
+
+    # ---------- Agent mất kết nối giữa job ----------
+    pc03 = FakeAgent(port, "pc03")
+    a.send("PS pc03")
+    pc03.get_job()
+    pc03.close()
+    check("agent mat ket noi giua job -> admin nhan 306", a.recv() == "306 AGENT_OFFLINE")
+
+    # ---------- Admin QUIT khi đang chờ job, kết quả đến sau bị bỏ ----------
+    b = admin(port)
+    b.send("PS pc01")
+    job_id, _ = pc01.get_job()
+    check("admin QUIT khi dang cho job -> 101 BYE", b.req("QUIT") == "101 BYE")
+    b.close()
+    time.sleep(0.2)
+    pc01.reply(job_id, ["muon"])
+    check("ket qua den sau khi admin thoat -> bo qua, agent khong bi loi",
+          pc01.recv(0.5) == "(timeout)")
+
+    # ---------- Agent không trả lời -> 502 sau JOB_TIMEOUT ----------
+    print("      (cho %d giay de kiem tra timeout...)" % (JOB_TIMEOUT + 1))
+    a.send("PS pc01")
+    pc01.get_job()                                     # Nhận JOB nhưng không trả lời
+    t0 = time.time()
+    resp = a.recv(timeout=JOB_TIMEOUT + 4)
+    waited = time.time() - t0
+    check("agent khong tra loi -> 502 AGENT_TIMEOUT sau ~%ds" % JOB_TIMEOUT,
+          resp == "502 AGENT_TIMEOUT" and JOB_TIMEOUT - 1 <= waited <= JOB_TIMEOUT + 3,
+          "%r sau %.1fs" % (resp, waited))
+
+    # ---------- 2 admin dùng song song ----------
+    c = admin(port)
+    pc04 = FakeAgent(port, "pc04")
+    a.send("PS pc01")
+    c.send("PS pc04")
+    j1, _ = pc01.get_job()
+    j4, _ = pc04.get_job()
+    pc04.reply(j4, ["cua c"])
+    pc01.reply(j1, ["cua a"])
+    _, la = a.recv_multi()
+    _, lc = c.recv_multi()
+    check("2 admin chay job song song, moi admin nhan dung ket qua cua minh",
+          la == ["cua a"] and lc == ["cua c"], repr((la, lc)))
+
+    for x in (a, c, pc01, pc04):
+        x.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
