@@ -45,12 +45,13 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 │   ├── main.c      # Vòng lặp select(), quản lý kết nối
 │   ├── handler.c   # Xử lý từng lệnh của giao thức
 │   ├── agents.c    # Danh sách máy (online/offline, CPU, RAM)
+│   ├── jobs.c      # Chuyển tiếp lệnh điều khiển admin -> agent và kết quả về
 │   └── accounts.c  # Đọc tài khoản admin từ file
 ├── agent/      # Mã nguồn agent
 │   └── main.c
 ├── admin/      # Mã nguồn admin
 │   └── main.c
-├── tests/      # Chương trình kiểm thử (make test)
+├── tests/      # Unit test (make test) + kiểm thử tích hợp (make itest)
 ├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
 ├── accounts.txt  # Tài khoản admin của server
 ├── Makefile
@@ -65,7 +66,8 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 ```bash
 make            # build cả 3 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin)
-make test       # build và chạy test (tests/)
+make test       # unit test module truyền dòng (tests/test_stream.c)
+make itest      # kiểm thử tích hợp server (tests/integration_test.py, cần python3, ~15 giây)
 make clean      # xoá thư mục bin/
 ```
 
@@ -85,7 +87,11 @@ make clean      # xoá thư mục bin/
   hãy chạy server từ thư mục gốc của project.
 - `agent`: trên Linux gửi % CPU và % RAM thật (đọc `/proc/stat`, `/proc/meminfo`);
   trên macOS không có `/proc` nên dùng số ngẫu nhiên để demo.
-- `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`.
+- `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`. Menu:
+  `1` đăng nhập · `2` xem danh sách · `3` gửi thông báo · `4` xem tiến trình ·
+  `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất · `0` thoát.
+  Ở mục 3–6, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
+  Mục 5–6 hỏi xác nhận `y/n` trước khi gửi.
 
 Server ghi log ra màn hình và vào file `server.log` (trong thư mục đang chạy lệnh).
 Nhấn `Ctrl+C` để tắt server.
@@ -156,10 +162,10 @@ Nếu chạy trên nhiều máy thật, thay `127.0.0.1` bằng IP của máy ch
    - Chọn `1`, nhập `admin` / `123456` → `Dang nhap thanh cong.`
    - Chọn `2` → bảng có cả `pc01` và `pc02` đều `online`, kèm % CPU và RAM:
      ```
-     STT  | Hostname             | Trang thai | CPU   | RAM
-     -----+----------------------+------------+-------+------
-     1    | pc01                 | online     | 79%   | 42%
-     2    | pc02                 | online     | 77%   | 50%
+     STT  | Hostname             | Trang thai | CPU   | RAM   | IP              | Lan cuoi
+     -----+----------------------+------------+-------+-------+-----------------+---------
+     1    | pc01                 | online     | 79%   | 42%   | 127.0.0.1       | 2s truoc
+     2    | pc02                 | online     | 77%   | 50%   | 127.0.0.1       | 1s truoc
      ```
 5. **Tắt 1 agent:** ở Terminal 3 (pc02), có 2 cách:
    - `Ctrl+C`: agent gửi `QUIT` rồi thoát → server chuyển `pc02` sang offline **ngay lập tức**
@@ -171,8 +177,26 @@ Nếu chạy trên nhiều máy thật, thay `127.0.0.1` bằng IP của máy ch
    `pc01` vẫn `online` với số liệu mới.
 7. Chạy lại `./bin/agent 127.0.0.1 5500 pc02` → `pc02` trở lại `online`.
    Thử chạy thêm 1 agent `pc01` nữa → bị từ chối `304 HOSTNAME_IN_USE`.
-8. Ở admin chọn `3` (đăng xuất), rồi `0` (thoát, nhận `101 BYE`).
+8. Ở admin chọn `7` (đăng xuất), rồi `0` (thoát, nhận `101 BYE`).
 9. Xem toàn bộ sự kiện trong `server.log`.
+
+### Demo điều khiển máy (mục 3–6 của admin)
+
+> Phía **server** và **admin** đã xong (kiểm tra bằng `make itest`). Phía **agent** (thực hiện
+> `JOB`, trả `OUT`/`END`) đang làm. Trước khi agent xong, lệnh điều khiển gửi tới agent
+> thật sẽ nhận `502 AGENT_TIMEOUT` sau 10 giây.
+
+Sau khi đăng nhập và xem danh sách (bước 4 ở trên):
+
+- Chọn `3`, máy `1`, nội dung `Het gio thuc hanh` → máy pc01 hiện thông báo, admin nhận kết quả.
+- Chọn `4`, máy `1` → bảng tiến trình của pc01.
+- Chọn `5`, máy `1`, `2` (reboot), `y` → agent mặc định chỉ **giả lập** (`SIMULATED reboot`).
+  Chạy agent với `--allow-power` mới tắt/khởi động lại thật.
+- Chọn `6`, máy `1`, câu lệnh `uptime`, `y` → agent mặc định từ chối (`307`, admin in
+  "May tu choi lenh nay"). Chạy agent với `--allow-exec` mới được chạy lệnh.
+- Chọn `4`, gõ hostname `pc99` → "Khong tim thay may nay" (`305`); chọn máy đang offline → `306`.
+- Server ghi log mọi lệnh điều khiển, gồm cả câu lệnh `EXEC` đầy đủ:
+  `admin 'admin' -> pc01: EXEC uptime (job #4)`.
 
 ## Tiến độ
 
@@ -181,3 +205,8 @@ Nếu chạy trên nhiều máy thật, thay `127.0.0.1` bằng IP của máy ch
 - [x] Xử lý truyền dòng (`common/stream.c`, kiểm tra bằng `make test`)
 - [x] Server đa client (`select()`, log vào `server.log`)
 - [x] Agent heartbeat + Admin xem danh sách (xem mục [Demo](#demo))
+- [x] Agent đo CPU/RAM thật (Linux), tài khoản admin đọc từ file
+- [x] Giao thức v2: `LIST_AGENTS` nhiều dòng, lệnh điều khiển `NOTIFY`/`PS`/`POWER`/`EXEC`
+- [x] Server chuyển tiếp lệnh điều khiển (job) + admin menu điều khiển (`make itest`)
+- [ ] Agent thực hiện lệnh điều khiển (`JOB` → `OUT`/`END`, `--allow-power`, `--allow-exec`)
+- [ ] Deploy server lên AWS EC2
