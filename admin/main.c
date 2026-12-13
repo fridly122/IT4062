@@ -118,6 +118,31 @@ static void do_login(Conn *c)
         printf("=> Loi: %s\n", resp);
 }
 
+/* Danh sách hostname của lần xem gần nhất: để chọn máy bằng STT */
+#define MAX_LIST 256
+static char last_hosts[MAX_LIST][MAX_HOSTNAME];
+static int last_count = 0;
+
+/* Đọc thêm 1 dòng dữ liệu của phản hồi nhiều dòng; mất kết nối thì thoát */
+static void recv_data_line(Conn *c, char *buf, int size)
+{
+    if (recv_line(c, buf, size) < 0) {
+        printf("[admin] mat ket noi toi server, thoat.\n");
+        close(c->fd);
+        exit(1);
+    }
+}
+
+/* Lấy <n> từ dòng đầu của phản hồi nhiều dòng "<mã> <TÊN> <n>" */
+static int parse_count(const char *resp)
+{
+    int code, n;
+    char name[32];
+    if (sscanf(resp, "%d %31s %d", &code, name, &n) != 3 || n < 0)
+        return 0;
+    return n;
+}
+
 /* 2. Xem danh sách máy */
 static void do_list(Conn *c)
 {
@@ -133,52 +158,44 @@ static void do_list(Conn *c)
         return;
     }
 
-    /* resp = "120 LIST <n> host:status:cpu:ram host:status:cpu:ram ..."
-     * strtok cắt chuỗi theo dấu cách, mỗi lần gọi trả 1 từ. */
-    strtok(resp, " ");                  /* "120"  */
-    strtok(NULL, " ");                  /* "LIST" */
-    char *count = strtok(NULL, " ");    /* "<n>"  */
-    int n = count ? atoi(count) : 0;
+    /* "120 LIST <n>" rồi đúng n dòng: "<host> <status> <cpu> <ram> <ip> <last_seen>".
+     * Phải đọc đủ n dòng (kể cả dòng lỗi định dạng) để không lệch các phản hồi sau. */
+    int n = parse_count(resp);
+    last_count = 0;
 
     if (n == 0) {
         printf("=> Chua co may nao ket noi.\n");
         return;
     }
 
-    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s\n", "STT", "Hostname", "Trang thai", "CPU", "RAM");
-    printf("-----+----------------------+------------+-------+------\n");
+    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s | %-15s | %s\n",
+           "STT", "Hostname", "Trang thai", "CPU", "RAM", "IP", "Lan cuoi");
+    printf("-----+----------------------+------------+-------+-------+"
+           "-----------------+---------\n");
 
-    int shown = 0;
-    char *item;
-    while ((item = strtok(NULL, " ")) != NULL) {
-        /* Tách "host:status:cpu:ram" theo dấu ':' bằng strchr */
-        char *host = item;
-        char *status = strchr(host, ':');
-        char *cpu = status ? strchr(status + 1, ':') : NULL;
-        char *ram = cpu ? strchr(cpu + 1, ':') : NULL;
-        if (ram == NULL)
-            continue;                   /* Mục sai định dạng: bỏ qua */
-        *status++ = '\0';               /* Thay ':' bằng '\0' để cắt chuỗi */
-        *cpu++ = '\0';
-        *ram++ = '\0';
+    for (int i = 0; i < n; i++) {
+        char line[MAX_LINE];
+        recv_data_line(c, line, sizeof(line));
 
-        char cpu_s[8], ram_s[8];
-        if (strcmp(cpu, "-") == 0) {
-            strcpy(cpu_s, "-");
-            strcpy(ram_s, "-");
-        } else {
-            snprintf(cpu_s, sizeof(cpu_s), "%s%%", cpu);    /* %% in ra dấu % */
-            snprintf(ram_s, sizeof(ram_s), "%s%%", ram);
-        }
+        char host[MAX_HOSTNAME], status[16], cpu[8], ram[8], ip[48];
+        long seen;
+        /* %63s: đọc tối đa 63 ký tự, vừa mảng host[64] */
+        if (sscanf(line, "%63s %15s %7s %7s %47s %ld",
+                   host, status, cpu, ram, ip, &seen) != 6)
+            continue;                   /* Dòng sai định dạng: bỏ qua */
 
-        shown++;
-        printf("%-4d | %-20s | %-10s | %-5s | %-5s\n", shown, host, status, cpu_s, ram_s);
+        /* Thêm dấu % cho số liệu (giữ nguyên "-") */
+        char cpu_s[12], ram_s[12];
+        snprintf(cpu_s, sizeof(cpu_s), strcmp(cpu, "-") == 0 ? "%s" : "%s%%", cpu);
+        snprintf(ram_s, sizeof(ram_s), strcmp(ram, "-") == 0 ? "%s" : "%s%%", ram);
+
+        if (last_count < MAX_LIST)
+            snprintf(last_hosts[last_count++], MAX_HOSTNAME, "%s", host);
+        printf("%-4d | %-20s | %-10s | %-5s | %-5s | %-15s | %lds truoc\n",
+               last_count, host, status, cpu_s, ram_s, ip, seen);
     }
 
-    printf("\nTong: %d may", n);
-    if (shown < n)      /* Dòng phản hồi dài quá MAX_LINE nên server phải cắt bớt */
-        printf(" (chi hien thi duoc %d, danh sach bi cat do qua dai)", shown);
-    printf("\n");
+    printf("\nTong: %d may\n", n);
 }
 
 /* 3. Đăng xuất */

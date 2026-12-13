@@ -43,8 +43,8 @@ void agent_heartbeat(int idx, int cpu, int ram);
 /* Chuyển máy sang offline và ghi log lý do */
 void agent_set_offline(int idx, const char *reason);
 
-/* Tạo phản hồi LIST_AGENTS vào out (size byte), vd:
- * "120 LIST 2 pc01:online:23:61 pc02:offline:-:-" */
-void agent_format_list(char *out, int size);
+/* Gửi phản hồi LIST_AGENTS (nhiều dòng) tới socket fd:
+ * "120 LIST <n>" rồi n dòng "<hostname> <status> <cpu> <ram> <ip> <last_seen>" */
+void agent_send_list(int fd);
 
 #endif /* AGENTS_H */

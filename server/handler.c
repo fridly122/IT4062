@@ -198,9 +198,7 @@ static void cmd_list_agents(Client *cl, int argc)
         send_response(cl, RES_NOT_LOGGED_IN, "NOT_LOGGED_IN");
         return;
     }
-    char line[MAX_LINE];
-    agent_format_list(line, sizeof(line));
-    send_line(cl->conn.fd, line);
+    agent_send_list(cl->conn.fd);
 }
 
 /* ==================== Hàm chính ==================== */

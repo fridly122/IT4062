@@ -7,6 +7,7 @@
 
 #include "agents.h"
 #include "log.h"
+#include "stream.h"
 
 static AgentInfo agents[MAX_AGENTS];
 
@@ -75,37 +76,37 @@ void agent_set_offline(int idx, const char *reason)
     write_log("agent %s (%s) offline: %s", a->hostname, a->ip, reason);
 }
 
-void agent_format_list(char *out, int size)
+void agent_send_list(int fd)
 {
-    /* Đếm số máy */
+    /* Đếm số máy để gửi dòng đầu "120 LIST <n>" */
     int n = 0;
     for (int i = 0; i < MAX_AGENTS; i++)
         if (agents[i].used)
             n++;
 
-    /* snprintf trả số ký tự đã ghi; len là vị trí ghi tiếp theo */
-    int len = snprintf(out, size, "%d LIST %d", RES_LIST, n);
+    char line[MAX_LINE];
+    snprintf(line, sizeof(line), "%d LIST %d", RES_LIST, n);
+    if (send_line(fd, line) < 0)
+        return;     /* Admin vừa ngắt: select() sẽ phát hiện ở vòng sau */
 
+    /* Sau đó đúng n dòng, mỗi dòng 1 máy:
+     * "<hostname> <status> <cpu> <ram> <ip> <last_seen>" */
+    time_t now = time(NULL);
     for (int i = 0; i < MAX_AGENTS; i++) {
         AgentInfo *a = &agents[i];
         if (!a->used)
             continue;
 
-        /* Tạo 1 mục "host:status:cpu:ram"; chưa có số liệu thì dùng "-" */
-        char item[MAX_HOSTNAME + 32];
-        if (a->online && a->has_data)
-            snprintf(item, sizeof(item), " %s:%s:%d:%d",
-                     a->hostname, STATUS_ONLINE, a->cpu, a->ram);
-        else
-            snprintf(item, sizeof(item), " %s:%s:-:-",
-                     a->hostname, a->online ? STATUS_ONLINE : STATUS_OFFLINE);
-
-        /* Cả dòng (tính "\r\n") không được vượt MAX_LINE.
-         * Không đủ chỗ thì dừng: client thấy số mục < n là biết bị cắt. */
-        int item_len = (int)strlen(item);
-        if (len + item_len + 2 > MAX_LINE || len + item_len >= size)
-            break;
-        memcpy(out + len, item, item_len + 1);   /* +1: copy cả '\0' */
-        len += item_len;
+        /* Chưa có số liệu (offline hoặc chưa gửi heartbeat nào) thì dùng "-" */
+        char cpu[12] = "-", ram[12] = "-";     /* 12: đủ cho mọi số int */
+        if (a->online && a->has_data) {
+            snprintf(cpu, sizeof(cpu), "%d", a->cpu);
+            snprintf(ram, sizeof(ram), "%d", a->ram);
+        }
+        snprintf(line, sizeof(line), "%s %s %s %s %s %ld",
+                 a->hostname, a->online ? STATUS_ONLINE : STATUS_OFFLINE,
+                 cpu, ram, a->ip, (long)(now - a->last_heartbeat));
+        if (send_line(fd, line) < 0)
+            return;
     }
 }
