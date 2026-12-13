@@ -1,5 +1,5 @@
 /*
- * common/protocol.h - Hằng số của giao thức ứng dụng
+ * common/protocol.h - Hằng số của giao thức ứng dụng (phiên bản 2)
  *
  * Dùng chung cho server, agent, admin.
  * Mô tả chi tiết: docs/protocol.md — hai file PHẢI luôn khớp nhau.
@@ -18,18 +18,46 @@
 
 #define DEFAULT_PORT        5500    /* Cổng mặc định của server */
 #define HEARTBEAT_INTERVAL  5       /* Agent gửi HEARTBEAT mỗi 5 giây */
-#define AGENT_TIMEOUT       15      /* Quá 15 giây không có heartbeat -> OFFLINE */
+#define AGENT_TIMEOUT       15      /* Quá 15 giây không có heartbeat -> offline */
+
+#define JOB_TIMEOUT         10      /* Server chờ kết quả 1 job tối đa 10 giây */
+#define EXEC_TIMEOUT        5       /* Agent chạy lệnh EXEC/PS tối đa 5 giây */
+#define MAX_JOB_LINES       200     /* Số dòng output tối đa của 1 job */
 
 #define LINE_END            "\r\n"  /* Ký tự kết thúc mỗi dòng */
 
-/* ==================== Tên lệnh (client -> server) ==================== */
+/* ==================== Lệnh client -> server ==================== */
 
+/* Agent */
 #define CMD_HELLO           "HELLO"         /* HELLO AGENT <hostname> <ip> */
 #define CMD_HEARTBEAT       "HEARTBEAT"     /* HEARTBEAT <hostname> cpu=<n> ram=<n> */
+#define CMD_OUT             "OUT"           /* OUT <job_id> [<1 dòng output>] */
+#define CMD_END             "END"           /* END <job_id> <mã> <TÊN_MÃ> */
+
+/* Admin */
 #define CMD_LOGIN           "LOGIN"         /* LOGIN <username> <password> */
 #define CMD_LOGOUT          "LOGOUT"        /* LOGOUT */
 #define CMD_LIST_AGENTS     "LIST_AGENTS"   /* LIST_AGENTS */
+#define CMD_NOTIFY          "NOTIFY"        /* NOTIFY <hostname> <nội dung...> */
+#define CMD_PS              "PS"            /* PS <hostname> */
+#define CMD_POWER           "POWER"         /* POWER <hostname> shutdown|reboot */
+#define CMD_EXEC            "EXEC"          /* EXEC <hostname> <câu lệnh...> */
+
+/* Cả hai */
 #define CMD_QUIT            "QUIT"          /* QUIT */
+
+/* ==================== Lệnh server -> agent ==================== */
+
+#define CMD_JOB             "JOB"           /* JOB <job_id> <loại> [tham số...] */
+
+/* Loại job (từ thứ 3 của dòng JOB) — trùng tên với lệnh admin tương ứng */
+#define JOB_NOTIFY          CMD_NOTIFY      /* JOB <id> NOTIFY <nội dung...> */
+#define JOB_PS              CMD_PS          /* JOB <id> PS */
+#define JOB_POWER           CMD_POWER       /* JOB <id> POWER shutdown|reboot */
+#define JOB_EXEC            CMD_EXEC        /* JOB <id> EXEC <câu lệnh...> */
+
+#define POWER_SHUTDOWN      "shutdown"
+#define POWER_REBOOT        "reboot"
 
 #define ROLE_AGENT          "AGENT"         /* Từ thứ hai của lệnh HELLO */
 
@@ -37,14 +65,16 @@
 #define STATUS_ONLINE       "online"
 #define STATUS_OFFLINE      "offline"
 
-/* ==================== Mã phản hồi (server -> client) ==================== */
-/* Dạng phản hồi: "<MÃ_SỐ> <TÊN_MÃ> [dữ liệu]\r\n" */
+/* ==================== Mã phản hồi ==================== */
+/* Dạng 1 dòng:     "<MÃ_SỐ> <TÊN_MÃ> [dữ liệu]\r\n"
+ * Dạng nhiều dòng: "<MÃ_SỐ> <TÊN_MÃ> <n>\r\n" rồi đúng n dòng dữ liệu (LIST, RESULT) */
 
 /* 1xx - Thành công */
 #define RES_OK                  100     /* OK */
 #define RES_BYE                 101     /* BYE - trả lời QUIT */
 #define RES_LOGIN_OK            110     /* LOGIN_OK <username> */
-#define RES_LIST                120     /* LIST <n> host:status:cpu:ram ... (1 dòng) */
+#define RES_LIST                120     /* LIST <n> + n dòng, mỗi dòng 1 máy */
+#define RES_RESULT              130     /* RESULT <n> + n dòng output của job */
 
 /* 2xx - Lỗi cú pháp / lệnh không tồn tại */
 #define RES_UNKNOWN_CMD         200     /* UNKNOWN_CMD */
@@ -57,9 +87,14 @@
 #define RES_ALREADY_LOGGED_IN   302     /* ALREADY_LOGGED_IN */
 #define RES_NOT_REGISTERED      303     /* NOT_REGISTERED */
 #define RES_HOSTNAME_IN_USE     304     /* HOSTNAME_IN_USE */
+#define RES_AGENT_NOT_FOUND     305     /* AGENT_NOT_FOUND */
+#define RES_AGENT_OFFLINE       306     /* AGENT_OFFLINE */
+#define RES_FORBIDDEN           307     /* FORBIDDEN - agent không cho phép lệnh này */
+#define RES_BUSY                308     /* BUSY - admin đang chờ kết quả 1 job khác */
 
-/* 5xx - Lỗi server */
+/* 5xx - Lỗi server / agent */
 #define RES_SERVER_ERR          500     /* SERVER_ERR */
 #define RES_SERVER_FULL         501     /* SERVER_FULL */
+#define RES_AGENT_TIMEOUT       502     /* AGENT_TIMEOUT - agent không trả kết quả kịp */
 
 #endif /* PROTOCOL_H */

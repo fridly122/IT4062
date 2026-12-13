@@ -1,4 +1,4 @@
-# Giao thức ứng dụng — Hệ thống giám sát phòng máy
+# Giao thức ứng dụng — Hệ thống giám sát phòng máy (phiên bản 2)
 
 Tài liệu mô tả giao thức tầng ứng dụng giữa **agent**, **admin** và **server**.
 Giao thức chạy trên TCP, dạng text (giống SMTP/FTP), dễ đọc và dễ thử bằng `nc`/`telnet`.
@@ -6,15 +6,21 @@ Giao thức chạy trên TCP, dạng text (giống SMTP/FTP), dễ đọc và d�
 Các hằng số trong tài liệu này được định nghĩa trong [`common/protocol.h`](../common/protocol.h).
 Hai file phải luôn khớp nhau.
 
+**Thay đổi so với phiên bản 1:**
+- `LIST_AGENTS` trả về **nhiều dòng** (bỏ giới hạn ~12–40 máy của dạng 1 dòng).
+- Thêm 4 lệnh điều khiển máy của admin: `NOTIFY`, `PS`, `POWER`, `EXEC` (mục 4).
+- Thêm lệnh server → agent `JOB` và agent → server `OUT`, `END` để chuyển tiếp lệnh điều khiển.
+- Thêm mã `130 RESULT`, `305`–`308`, `502`.
+
 ---
 
 ## 1. Quy ước chung
 
 ### 1.1. Khung thông điệp
 
-- Mỗi thông điệp là **1 dòng text ASCII**, kết thúc bằng `\r\n` (CR LF).
+- Mỗi thông điệp là **1 dòng text**, kết thúc bằng `\r\n` (CR LF).
 - Độ dài tối đa của 1 dòng là **1024 byte, tính cả `\r\n`** (`MAX_LINE`).
-- Dạng của một lệnh (client → server):
+- Dạng của một lệnh:
 
   ```
   LỆNH tham_số1 tham_số2 ...\r\n
@@ -22,7 +28,9 @@ Hai file phải luôn khớp nhau.
 
   - Các phần cách nhau bởi **đúng 1 dấu cách**.
   - Tên lệnh viết **HOA** và phân biệt hoa/thường (`hello` là lệnh không tồn tại).
-  - Tham số **không chứa dấu cách**.
+  - Tham số **không chứa dấu cách**, trừ **tham số cuối** của `NOTIFY`, `EXEC`, `OUT` và `JOB`
+    (đánh dấu `...` trong cú pháp): đó là **phần còn lại của dòng**, được chứa dấu cách.
+    Phần này không được chứa ký tự điều khiển (mã < 32, vd tab), được phép chứa UTF-8.
 - Dòng rỗng (chỉ có `\r\n`) bị server bỏ qua, không phản hồi.
 
 > Vì TCP là luồng byte (stream), một lần `recv()` có thể nhận được nửa dòng hoặc nhiều dòng.
@@ -30,17 +38,24 @@ Hai file phải luôn khớp nhau.
 
 ### 1.2. Phản hồi của server
 
-Mỗi lệnh client gửi lên nhận **đúng 1 phản hồi**, trừ `HEARTBEAT` thành công thì server
-**không phản hồi** (giảm lưu lượng vì agent gửi 5 giây/lần; `HEARTBEAT` lỗi vẫn có phản hồi). Dạng:
+Mỗi lệnh client gửi lên nhận **đúng 1 phản hồi**, trừ các lệnh agent gửi khi thành công:
+`HEARTBEAT`, `OUT`, `END` — server **không phản hồi** (lỗi vẫn có phản hồi).
+
+Phản hồi có 2 dạng:
 
 ```
-MÃ_SỐ TÊN_MÃ [dữ liệu]\r\n
+Dạng 1 dòng:      MÃ_SỐ TÊN_MÃ [dữ liệu]\r\n
+
+Dạng nhiều dòng:  MÃ_SỐ TÊN_MÃ <n>\r\n
+                  <dòng dữ liệu 1>\r\n
+                  ...
+                  <dòng dữ liệu n>\r\n
 ```
 
 - `MÃ_SỐ`: 3 chữ số, chương trình dựa vào đây để xử lý.
 - `TÊN_MÃ`: tên ngắn để người đọc dễ hiểu (vd `OK`, `BAD_SYNTAX`).
-- `[dữ liệu]`: tuỳ chọn, phụ thuộc lệnh.
-
+- Dạng nhiều dòng chỉ dùng cho `120 LIST` và `130 RESULT`. Client đọc dòng đầu, lấy `<n>`,
+  rồi đọc thêm **đúng `<n>` dòng**. `<n>` có thể bằng 0.
 
 ### 1.3. Giới hạn tham số
 
@@ -52,6 +67,8 @@ MÃ_SỐ TÊN_MÃ [dữ liệu]\r\n
 | `ram=<n>`    | Số nguyên 0–100 (phần trăm RAM đang dùng)                   |
 | `<username>` | 1–31 ký tự, không có dấu cách (`MAX_USERNAME`)              |
 | `<password>` | 1–31 ký tự, không có dấu cách (`MAX_PASSWORD`)              |
+| `<job_id>`   | Số nguyên dương do server cấp                               |
+| `<nội dung...>`, `<câu lệnh...>` | Phần còn lại của dòng, ≥ 1 ký tự, không có ký tự điều khiển |
 
 Sai bất kỳ quy định nào → `201 BAD_SYNTAX`.
 
@@ -64,51 +81,60 @@ Khi mới kết nối, server chưa biết bên kia là ai. Vai trò được x�
 
 Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ bị từ chối (mã 3xx).
 
-### 1.5. Các hằng số thời gian
+### 1.5. Các hằng số thời gian và giới hạn
 
-| Hằng số              | Giá trị | Ý nghĩa                                                      |
-|----------------------|---------|--------------------------------------------------------------|
-| `DEFAULT_PORT`       | 5500    | Cổng mặc định của server                                     |
-| `HEARTBEAT_INTERVAL` | 5 giây  | Chu kỳ agent gửi `HEARTBEAT`                                 |
-| `AGENT_TIMEOUT`      | 15 giây | Quá thời gian này không nhận heartbeat → server coi máy `offline` |
+| Hằng số              | Giá trị  | Ý nghĩa                                                        |
+|----------------------|----------|----------------------------------------------------------------|
+| `DEFAULT_PORT`       | 5500     | Cổng mặc định của server                                       |
+| `HEARTBEAT_INTERVAL` | 5 giây   | Chu kỳ agent gửi `HEARTBEAT`                                   |
+| `AGENT_TIMEOUT`      | 15 giây  | Quá thời gian này không nhận heartbeat → server coi máy `offline` |
+| `JOB_TIMEOUT`        | 10 giây  | Server chờ agent trả kết quả 1 job tối đa bao lâu              |
+| `EXEC_TIMEOUT`       | 5 giây   | Agent chạy lệnh của `PS`/`EXEC` tối đa bao lâu, quá thì dừng lệnh |
+| `MAX_JOB_LINES`      | 200 dòng | Số dòng output tối đa server giữ lại cho 1 job                 |
 
 ---
 
 ## 2. Bảng mã phản hồi
 
-| Nhóm | Ý nghĩa                         |
-|------|---------------------------------|
-| 1xx  | Thành công                      |
-| 2xx  | Lỗi cú pháp / lệnh không tồn tại |
+| Nhóm | Ý nghĩa                           |
+|------|-----------------------------------|
+| 1xx  | Thành công                        |
+| 2xx  | Lỗi cú pháp / lệnh không tồn tại  |
 | 3xx  | Lỗi xác thực / quyền / trạng thái |
-| 5xx  | Lỗi phía server                 |
+| 5xx  | Lỗi phía server hoặc agent        |
 
 | Mã  | Tên                 | Hằng số trong code      | Ý nghĩa                                                         |
 |-----|---------------------|-------------------------|-----------------------------------------------------------------|
 | 100 | `OK`                | `RES_OK`                | Lệnh thực hiện thành công                                       |
 | 101 | `BYE`               | `RES_BYE`               | Đồng ý đóng kết nối (trả lời `QUIT`)                            |
 | 110 | `LOGIN_OK`          | `RES_LOGIN_OK`          | Đăng nhập thành công                                            |
-| 120 | `LIST`              | `RES_LIST`              | Bắt đầu danh sách máy, kèm số dòng dữ liệu theo sau             |
+| 120 | `LIST`              | `RES_LIST`              | Danh sách máy, nhiều dòng (mục 3.5)                             |
+| 130 | `RESULT`            | `RES_RESULT`            | Kết quả lệnh điều khiển, nhiều dòng (mục 4)                     |
 | 200 | `UNKNOWN_CMD`       | `RES_UNKNOWN_CMD`       | Lệnh không tồn tại                                              |
 | 201 | `BAD_SYNTAX`        | `RES_BAD_SYNTAX`        | Sai số lượng hoặc định dạng tham số                             |
 | 202 | `LINE_TOO_LONG`     | `RES_LINE_TOO_LONG`     | Dòng dài quá `MAX_LINE` byte, cả dòng bị bỏ                     |
 | 300 | `NOT_LOGGED_IN`     | `RES_NOT_LOGGED_IN`     | Lệnh cần đăng nhập admin nhưng kết nối chưa đăng nhập           |
 | 301 | `WRONG_PASS`        | `RES_WRONG_PASS`        | Sai tên đăng nhập hoặc mật khẩu                                 |
 | 302 | `ALREADY_LOGGED_IN` | `RES_ALREADY_LOGGED_IN` | Kết nối đã có vai trò (đã `HELLO` hoặc đã `LOGIN`)               |
-| 303 | `NOT_REGISTERED`    | `RES_NOT_REGISTERED`    | Gửi `HEARTBEAT` khi chưa `HELLO`, hoặc hostname không khớp       |
+| 303 | `NOT_REGISTERED`    | `RES_NOT_REGISTERED`    | Lệnh của agent (`HEARTBEAT`, `OUT`, `END`) từ kết nối chưa `HELLO`, hoặc hostname không khớp |
 | 304 | `HOSTNAME_IN_USE`   | `RES_HOSTNAME_IN_USE`   | `HELLO` với hostname đang được 1 agent online khác sử dụng       |
-| 500 | `SERVER_ERR`        | `RES_SERVER_ERR`        | Lỗi nội bộ của server                                           |
+| 305 | `AGENT_NOT_FOUND`   | `RES_AGENT_NOT_FOUND`   | Lệnh điều khiển tới hostname server chưa từng biết              |
+| 306 | `AGENT_OFFLINE`     | `RES_AGENT_OFFLINE`     | Máy đang offline, hoặc mất kết nối trong lúc chạy job            |
+| 307 | `FORBIDDEN`         | `RES_FORBIDDEN`         | Agent từ chối lệnh (chưa bật quyền `POWER`/`EXEC`)              |
+| 308 | `BUSY`              | `RES_BUSY`              | Admin gửi lệnh khi đang chờ kết quả 1 job khác                  |
+| 500 | `SERVER_ERR`        | `RES_SERVER_ERR`        | Lỗi nội bộ của server hoặc agent                                |
 | 501 | `SERVER_FULL`       | `RES_SERVER_FULL`       | Server đã đủ số kết nối tối đa, server đóng kết nối ngay sau đó  |
+| 502 | `AGENT_TIMEOUT`     | `RES_AGENT_TIMEOUT`     | Agent không trả kết quả job trong `JOB_TIMEOUT` = 10 giây        |
 
 > `301 WRONG_PASS` dùng chung cho cả sai username lẫn sai password, để người ngoài
 > không dò được username nào tồn tại.
 
-**Quy tắc kiểm tra theo thứ tự:** server kiểm tra lệnh có tồn tại không (200) → đúng cú pháp
-không (201) → có quyền / đúng trạng thái không (3xx) → thực hiện.
+**Quy tắc kiểm tra theo thứ tự:** server kiểm tra lệnh có tồn tại không (200) → admin có đang
+chờ job không (308) → đúng cú pháp không (201) → có quyền / đúng trạng thái không (3xx) → thực hiện.
 
 ---
 
-## 3. Các lệnh
+## 3. Lệnh cơ bản
 
 ### 3.1. `HELLO` — agent đăng ký với server
 
@@ -194,34 +220,33 @@ không (201) → có quyền / đúng trạng thái không (3xx) → thực hi�
 - **Cú pháp:** `LIST_AGENTS` (không có tham số)
 - **Ý nghĩa:** lấy danh sách tất cả các máy server biết (cả `online` và `offline`).
 - **Phản hồi:**
-  - `120 LIST <n> <mục_1> <mục_2> ... <mục_n>` — **tất cả trên 1 dòng**, mỗi mục 1 máy:
+  - `120 LIST <n>` rồi **đúng `<n>` dòng**, mỗi dòng 1 máy:
     ```
-    <hostname>:<status>:<cpu>:<ram>
+    <hostname> <status> <cpu> <ram> <ip> <last_seen>
     ```
-    - `<n>`: tổng số máy server biết; có thể bằng 0 (không có mục nào)
     - `<status>`: `online` hoặc `offline`
     - `<cpu>`, `<ram>`: % của heartbeat gần nhất. Dùng `-` khi máy `offline`,
       hoặc khi máy `online` nhưng chưa gửi heartbeat nào.
+    - `<ip>`: IP agent khai báo trong `HELLO`
+    - `<last_seen>`: số giây kể từ `HELLO`/`HEARTBEAT` gần nhất
+    - `<n>` có thể bằng 0
   - `201 BAD_SYNTAX` — có tham số thừa
   - `300 NOT_LOGGED_IN` — chưa đăng nhập
 - **Ví dụ:**
   ```
   C: LIST_AGENTS
-  S: 120 LIST 2 lab1-pc01:online:23:61 lab1-pc02:offline:-:-
+  S: 120 LIST 2
+  S: lab1-pc01 online 23 61 192.168.1.11 2
+  S: lab1-pc02 offline - - 192.168.1.12 47
   ```
-
-> **Giới hạn:** cả dòng (tính `\r\n`) không được vượt `MAX_LINE` = 1024 byte. Mỗi mục dài tối đa
-> ~80 byte (hostname 63 ký tự), thường ~25 byte (vd `lab1-pc01:online:23:61`), nên 1 dòng chứa
-> được khoảng 12 (trường hợp xấu nhất) đến ~40 máy. Nếu không đủ chỗ, server **cắt bớt** các mục
-> cuối nhưng vẫn giữ `<n>` là tổng số máy; client thấy số mục nhận được < `<n>` thì biết danh sách
-> bị cắt. Phòng lab lớn hơn cần đổi sang dạng nhiều dòng (dự kiến ở giai đoạn sau).
 
 ### 3.6. `QUIT` — đóng kết nối
 
-- **Ai gửi:** agent hoặc admin, bất cứ lúc nào.
+- **Ai gửi:** agent hoặc admin, bất cứ lúc nào (kể cả khi admin đang chờ job).
 - **Cú pháp:** `QUIT` (không có tham số)
-- **Ý nghĩa:** server trả lời rồi đóng kết nối. Nếu là agent thì máy chuyển `offline`;
-  nếu là admin đang đăng nhập thì tự động đăng xuất.
+- **Ý nghĩa:** server trả lời rồi đóng kết nối. Nếu là agent thì máy chuyển `offline`
+  (job đang chạy trên máy đó kết thúc với `306`); nếu là admin thì tự động đăng xuất và
+  huỷ job đang chờ (kết quả về sau bị bỏ).
 - **Phản hồi:**
   - `101 BYE`
   - `201 BAD_SYNTAX` — có tham số thừa (kết nối **không** bị đóng)
@@ -231,24 +256,176 @@ không (201) → có quyền / đúng trạng thái không (3xx) → thực hi�
   S: 101 BYE
   ```
 
-### 3.7. Tóm tắt
+---
 
-| Lệnh          | Ai gửi       | Cú pháp                               | Phản hồi thành công |
-|---------------|--------------|---------------------------------------|---------------------|
-| `HELLO`       | agent        | `HELLO AGENT <hostname> <ip>`         | `100 OK`            |
-| `HEARTBEAT`   | agent        | `HEARTBEAT <hostname> cpu=<n> ram=<n>`| *(không phản hồi)*  |
-| `LOGIN`       | admin        | `LOGIN <username> <password>`         | `110 LOGIN_OK`      |
-| `LOGOUT`      | admin        | `LOGOUT`                              | `100 OK`            |
-| `LIST_AGENTS` | admin        | `LIST_AGENTS`                         | `120 LIST <n>`      |
-| `QUIT`        | agent, admin | `QUIT`                                | `101 BYE`           |
+## 4. Lệnh điều khiển máy
+
+### 4.1. Cơ chế job
+
+Admin không kết nối thẳng tới agent: server **chuyển tiếp** lệnh. Mỗi lệnh điều khiển là 1 **job**.
+
+```
+admin --NOTIFY/PS/POWER/EXEC--> server --JOB <id> ...--> agent
+admin <--130 RESULT <n> + n dòng-- server <--OUT <id> ... (0..n lần) + END <id> ...-- agent
+```
+
+1. Admin gửi lệnh điều khiển. Server kiểm tra rồi cấp `<job_id>` mới, gửi `JOB` xuống agent.
+   **Server chưa trả lời admin ngay** — admin chờ.
+2. Agent thực hiện, gửi từng dòng kết quả bằng `OUT`, cuối cùng gửi `END` kèm mã kết quả.
+3. Khi nhận `END`, server trả cho admin:
+   - `END ... 100 OK` → `130 RESULT <n>` + `<n>` dòng output đã nhận.
+   - `END ... <mã khác>` → 1 dòng `<mã> <TÊN_MÃ>` (vd `307 FORBIDDEN`), bỏ output.
+4. Các trường hợp kết thúc khác:
+   - Quá `JOB_TIMEOUT` = 10 giây chưa có `END` → admin nhận `502 AGENT_TIMEOUT`.
+   - Agent mất kết nối trước khi gửi `END` → admin nhận `306 AGENT_OFFLINE`.
+   - Admin `QUIT`/mất kết nối → job bị huỷ; `OUT`/`END` đến sau bị server bỏ qua.
+
+Quy tắc:
+- Mỗi admin chỉ có **tối đa 1 job đang chờ**. Trong lúc chờ, mọi lệnh khác (trừ `QUIT`)
+  nhận `308 BUSY`.
+- Server giữ tối đa `MAX_JOB_LINES` = 200 dòng output. Nếu agent gửi nhiều hơn, phần thừa bị bỏ
+  và kết quả có thêm 1 dòng cuối `... (output bi cat, chi giu 200 dong)`.
+- `OUT`/`END` mang `<job_id>` không tồn tại (job đã xong, đã quá hạn hoặc bị huỷ) hoặc không
+  phải của agent đó → server **bỏ qua, không phản hồi** (chỉ ghi log).
+
+Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job):
+
+| Mã | Khi nào |
+|----|---------|
+| `201 BAD_SYNTAX` | Sai số tham số, hostname sai định dạng, nội dung rỗng/có ký tự điều khiển, hoặc dòng `JOB` tạo ra vượt `MAX_LINE` |
+| `300 NOT_LOGGED_IN` | Chưa đăng nhập |
+| `305 AGENT_NOT_FOUND` | Server chưa từng biết hostname này |
+| `306 AGENT_OFFLINE` | Máy đang offline |
+| `308 BUSY` | Admin đang chờ 1 job khác |
+
+### 4.2. `NOTIFY` — gửi thông báo tới máy
+
+- **Ai gửi:** admin đã đăng nhập.
+- **Cú pháp:** `NOTIFY <hostname> <nội dung...>`
+- **Ý nghĩa:** agent hiển thị `<nội dung>` cho người dùng máy đó (in ra terminal; có thể bật
+  popup bằng `osascript` trên macOS, `notify-send` trên Linux).
+- **Kết quả:** `130 RESULT <n>` (thường 0–1 dòng xác nhận).
+- **Ví dụ:**
+  ```
+  admin  -> server: NOTIFY lab1-pc01 Het gio thuc hanh, vui long luu bai
+  server -> agent : JOB 7 NOTIFY Het gio thuc hanh, vui long luu bai
+  agent  -> server: OUT 7 da hien thong bao
+  agent  -> server: END 7 100 OK
+  server -> admin : 130 RESULT 1
+  server -> admin : da hien thong bao
+  ```
+
+### 4.3. `PS` — xem tiến trình của máy
+
+- **Ai gửi:** admin đã đăng nhập.
+- **Cú pháp:** `PS <hostname>`
+- **Ý nghĩa:** agent chạy `ps` (tối đa `EXEC_TIMEOUT` = 5 giây) và gửi về danh sách tiến trình
+  tốn CPU nhất (tối đa 50 tiến trình, dòng đầu là tiêu đề cột).
+- **Kết quả:** `130 RESULT <n>` + bảng tiến trình.
+- **Ví dụ:**
+  ```
+  admin  -> server: PS lab1-pc01
+  server -> agent : JOB 8 PS
+  agent  -> server: OUT 8   PID %CPU %MEM COMMAND
+  agent  -> server: OUT 8  1234 35.0  4.1 firefox
+  agent  -> server: END 8 100 OK
+  server -> admin : 130 RESULT 2
+  server -> admin :   PID %CPU %MEM COMMAND
+  server -> admin :  1234 35.0  4.1 firefox
+  ```
+
+### 4.4. `POWER` — tắt / khởi động lại máy
+
+- **Ai gửi:** admin đã đăng nhập.
+- **Cú pháp:** `POWER <hostname> shutdown|reboot`
+- **Ý nghĩa:** yêu cầu agent tắt (`shutdown`) hoặc khởi động lại (`reboot`) máy.
+  - **Mặc định agent chỉ giả lập**: không tắt máy thật, trả về 1 dòng `SIMULATED shutdown`.
+  - Chỉ khi agent được chạy với cờ `--allow-power` mới thực hiện thật. Nếu không thực hiện
+    được (vd không đủ quyền) → `END <id> 500 SERVER_ERR`.
+- **Kết quả:** `130 RESULT <n>`; lỗi riêng: `201 BAD_SYNTAX` nếu tham số thứ 2 không phải
+  `shutdown`/`reboot`.
+- **Ví dụ:**
+  ```
+  admin  -> server: POWER lab1-pc01 reboot
+  server -> agent : JOB 9 POWER reboot
+  agent  -> server: OUT 9 SIMULATED reboot
+  agent  -> server: END 9 100 OK
+  server -> admin : 130 RESULT 1
+  server -> admin : SIMULATED reboot
+  ```
+
+### 4.5. `EXEC` — chạy lệnh từ xa
+
+- **Ai gửi:** admin đã đăng nhập.
+- **Cú pháp:** `EXEC <hostname> <câu lệnh...>`
+- **Ý nghĩa:** agent chạy `<câu lệnh>` bằng `/bin/sh -c` và gửi về output (stdout + stderr).
+  - **Mặc định bị tắt**: agent trả `END <id> 307 FORBIDDEN`. Chỉ khi agent được chạy với cờ
+    `--allow-exec` mới thực hiện.
+  - Lệnh chạy tối đa `EXEC_TIMEOUT` = 5 giây, quá thì agent dừng lệnh.
+  - Dòng output cuối do agent thêm: `[exit code <n>]` hoặc `[killed after 5s]`.
+  - Server ghi log đầy đủ câu lệnh và admin đã gửi.
+- **Kết quả:** `130 RESULT <n>` (kể cả khi lệnh trả exit code khác 0); `307 FORBIDDEN`.
+- **Ví dụ:**
+  ```
+  admin  -> server: EXEC lab1-pc01 uptime
+  server -> agent : JOB 10 EXEC uptime
+  agent  -> server: OUT 10 10:02  up 3 days,  2 users, load averages: 1.20 1.05 0.98
+  agent  -> server: OUT 10 [exit code 0]
+  agent  -> server: END 10 100 OK
+  server -> admin : 130 RESULT 2
+  ...
+  ```
+
+> **Bảo mật:** `EXEC` cho phép chạy lệnh tuỳ ý trên máy lab, và giao thức chưa mã hoá. Vì vậy
+> agent phải chủ động bật `--allow-exec`, server chỉ nhận lệnh từ admin đã đăng nhập và ghi log
+> mọi lệnh. Khi chạy qua Internet, chỉ mở port của server cho IP tin cậy.
+
+### 4.6. `JOB`, `OUT`, `END` — giữa server và agent
+
+| Lệnh  | Chiều           | Cú pháp                                    |
+|-------|-----------------|--------------------------------------------|
+| `JOB` | server → agent  | `JOB <job_id> NOTIFY <nội dung...>`        |
+|       |                 | `JOB <job_id> PS`                          |
+|       |                 | `JOB <job_id> POWER shutdown\|reboot`      |
+|       |                 | `JOB <job_id> EXEC <câu lệnh...>`          |
+| `OUT` | agent → server  | `OUT <job_id> <1 dòng output...>`, hoặc `OUT <job_id>` cho dòng trống |
+| `END` | agent → server  | `END <job_id> <mã> <TÊN_MÃ>`                |
+
+- Agent phải gửi `END` cho **mọi** `JOB` nhận được, kể cả khi từ chối (`307 FORBIDDEN`) hoặc
+  lỗi (`500 SERVER_ERR`). `JOB` có loại lạ → `END <id> 201 BAD_SYNTAX`.
+- Mã trong `END`: `100 OK`, `201 BAD_SYNTAX`, `307 FORBIDDEN`, `500 SERVER_ERR`.
+- Thành công: server **không phản hồi** `OUT`/`END`. Lỗi: `201 BAD_SYNTAX` (sai định dạng),
+  `303 NOT_REGISTERED` (kết nối không phải agent).
+- Mỗi dòng `OUT` (tính cả `OUT <id> ` và `\r\n`) không được vượt `MAX_LINE`; output dài hơn thì
+  agent cắt bớt.
+
+---
+
+## 5. Tóm tắt các lệnh
+
+| Lệnh          | Ai gửi       | Cú pháp                                | Phản hồi thành công  |
+|---------------|--------------|----------------------------------------|----------------------|
+| `HELLO`       | agent        | `HELLO AGENT <hostname> <ip>`          | `100 OK`             |
+| `HEARTBEAT`   | agent        | `HEARTBEAT <hostname> cpu=<n> ram=<n>` | *(không phản hồi)*   |
+| `OUT`         | agent        | `OUT <job_id> [<dòng...>]`             | *(không phản hồi)*   |
+| `END`         | agent        | `END <job_id> <mã> <TÊN_MÃ>`           | *(không phản hồi)*   |
+| `LOGIN`       | admin        | `LOGIN <username> <password>`          | `110 LOGIN_OK`       |
+| `LOGOUT`      | admin        | `LOGOUT`                               | `100 OK`             |
+| `LIST_AGENTS` | admin        | `LIST_AGENTS`                          | `120 LIST <n>` + n dòng |
+| `NOTIFY`      | admin        | `NOTIFY <hostname> <nội dung...>`      | `130 RESULT <n>` + n dòng |
+| `PS`          | admin        | `PS <hostname>`                        | `130 RESULT <n>` + n dòng |
+| `POWER`       | admin        | `POWER <hostname> shutdown\|reboot`    | `130 RESULT <n>` + n dòng |
+| `EXEC`        | admin        | `EXEC <hostname> <câu lệnh...>`        | `130 RESULT <n>` + n dòng |
+| `QUIT`        | agent, admin | `QUIT`                                 | `101 BYE`            |
+| `JOB`         | server → agent | `JOB <job_id> <loại> [tham số...]`   | agent trả `OUT`... + `END` |
 
 Lệnh không có trong bảng → `200 UNKNOWN_CMD`. Dòng quá dài → `202 LINE_TOO_LONG`.
 
 ---
 
-## 4. Sơ đồ trình tự
+## 6. Sơ đồ trình tự
 
-Kịch bản: agent `lab1-pc01` kết nối và gửi heartbeat; admin đăng nhập và xem danh sách máy.
+### 6.1. Agent kết nối, admin xem danh sách
 
 ```
    agent (lab1-pc01)               server                          admin
@@ -272,15 +449,28 @@ Kịch bản: agent `lab1-pc01` kết nối và gửi heartbeat; admin đăng nh
         |        cpu=30 ram=62       |                               |
         |--------------------------->|                               |
         |                            |<-------- LIST_AGENTS ---------|
-        |                            |--- 120 LIST 1                 |
-        |                            |    lab1-pc01:online:30:62 --->|
-        |                            |                               |
-        |                            |<----------- QUIT -------------|
-        |                            |----------- 101 BYE ---------->|
-        |                            |  đóng kết nối admin           |
+        |                            |--- 120 LIST 1 --------------->|
+        |                            |--- lab1-pc01 online 30 62     |
+        |                            |    192.168.1.11 1 ----------->|
         |   (tiếp tục heartbeat      |                               |
         |    mỗi 5 giây ...)         |                               |
 ```
 
+### 6.2. Admin xem tiến trình của 1 máy (job)
+
+```
+   agent (lab1-pc01)               server                          admin
+        |                            |<------- PS lab1-pc01 ---------|
+        |                            |  tạo job 8, chờ tối đa 10s    |
+        |<-------- JOB 8 PS ---------|                               |   (admin chờ)
+        |  chạy ps (tối đa 5s)       |                               |
+        |-- OUT 8   PID %CPU ... --->|  lưu dòng 1                   |
+        |-- OUT 8  1234 35.0 ... --->|  lưu dòng 2                   |
+        |------ END 8 100 OK ------->|  job xong                     |
+        |                            |------- 130 RESULT 2 -------->|
+        |                            |-------   PID %CPU ... ------->|
+        |                            |-------  1234 35.0 ... ------->|
+```
+
 Nếu agent mất kết nối hoặc ngừng gửi heartbeat quá 15 giây, lần `LIST_AGENTS` tiếp theo sẽ
-thấy `lab1-pc01:offline:-:-`.
+thấy `lab1-pc01 offline - - ...`; job đang chạy trên máy đó kết thúc với `306 AGENT_OFFLINE`.
