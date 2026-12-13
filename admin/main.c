@@ -4,10 +4,17 @@
  * Cách dùng: ./bin/admin <server_ip> <port>
  *
  * Menu:
- *   1. Đăng nhập          -> LOGIN <username> <password>
- *   2. Xem danh sách máy  -> LIST_AGENTS
- *   3. Đăng xuất          -> LOGOUT
- *   0. Thoát              -> QUIT
+ *   1. Đăng nhập              -> LOGIN <username> <password>
+ *   2. Xem danh sách máy      -> LIST_AGENTS
+ *   3. Gửi thông báo          -> NOTIFY <hostname> <nội dung...>
+ *   4. Xem tiến trình         -> PS <hostname>
+ *   5. Tắt / khởi động lại    -> POWER <hostname> shutdown|reboot
+ *   6. Chạy lệnh từ xa        -> EXEC <hostname> <câu lệnh...>
+ *   7. Đăng xuất              -> LOGOUT
+ *   0. Thoát                  -> QUIT
+ *
+ * Lệnh 3-6 là "job": server chuyển xuống agent, chờ agent làm xong rồi mới trả
+ * "130 RESULT <n>" + n dòng (tối đa JOB_TIMEOUT giây), xem docs/protocol.md mục 4.
  */
 
 #include <arpa/inet.h>
@@ -198,7 +205,182 @@ static void do_list(Conn *c)
     printf("\nTong: %d may\n", n);
 }
 
-/* 3. Đăng xuất */
+/* ==================== Lệnh điều khiển (3-6) ==================== */
+
+/* Chọn máy: nhập STT của lần xem danh sách gần nhất, hoặc gõ hostname.
+ * Trả 0 và ghi hostname vào host nếu hợp lệ, -1 nếu không. */
+static int choose_agent(char *host, int size)
+{
+    char input[MAX_LINE];
+    if (read_input("Chon may (STT trong danh sach, hoac hostname): ", input, sizeof(input)) < 0)
+        return -1;
+
+    /* Toàn chữ số -> STT */
+    if (input[0] != '\0' && strspn(input, "0123456789") == strlen(input)) {
+        int stt = atoi(input);
+        if (last_count == 0) {
+            printf("=> Hay xem danh sach may (muc 2) truoc khi chon theo STT.\n");
+            return -1;
+        }
+        if (stt < 1 || stt > last_count) {
+            printf("=> STT phai tu 1 den %d.\n", last_count);
+            return -1;
+        }
+        snprintf(host, size, "%s", last_hosts[stt - 1]);
+        return 0;
+    }
+
+    if (!valid_word(input) || strlen(input) >= MAX_HOSTNAME) {
+        printf("=> Hostname khong hop le.\n");
+        return -1;
+    }
+    snprintf(host, size, "%.*s", MAX_HOSTNAME - 1, input);
+    return 0;
+}
+
+/* Hỏi lại trước khi làm việc nguy hiểm. Trả 1 nếu người dùng gõ y. */
+static int confirm(const char *question)
+{
+    char ans[MAX_LINE];
+    printf("%s (y/n): ", question);
+    fflush(stdout);
+    if (fgets(ans, sizeof(ans), stdin) == NULL)
+        return 0;
+    return ans[0] == 'y' || ans[0] == 'Y';
+}
+
+/* Đọc nội dung tự do (thông báo, câu lệnh): bỏ ký tự điều khiển (vd tab -> dấu cách).
+ * Trả 0 nếu có nội dung, -1 nếu rỗng hoặc hết input. */
+static int read_text(const char *prompt, char *buf, int size)
+{
+    if (read_input(prompt, buf, size) < 0)
+        return -1;
+    for (char *p = buf; *p; p++)
+        if ((unsigned char)*p < 32 || *p == 127)
+            *p = ' ';
+    if (buf[0] == '\0') {
+        printf("=> Noi dung khong duoc de trong.\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* Giải thích mã lỗi của lệnh điều khiển cho dễ hiểu */
+static void print_job_error(int code, const char *resp)
+{
+    switch (code) {
+    case RES_BAD_SYNTAX:      printf("=> Sai cu phap (hostname hoac noi dung khong hop le).\n"); break;
+    case RES_NOT_LOGGED_IN:   printf("=> Ban can dang nhap truoc.\n"); break;
+    case RES_AGENT_NOT_FOUND: printf("=> Khong tim thay may nay (chua tung ket noi).\n"); break;
+    case RES_AGENT_OFFLINE:   printf("=> May dang offline (hoac vua mat ket noi).\n"); break;
+    case RES_FORBIDDEN:       printf("=> May tu choi lenh nay (agent chua bat quyen "
+                                     "--allow-power / --allow-exec).\n"); break;
+    case RES_BUSY:            printf("=> Dang cho ket qua cua lenh truoc.\n"); break;
+    case RES_AGENT_TIMEOUT:   printf("=> May khong tra loi trong %d giay.\n", JOB_TIMEOUT); break;
+    default:                  printf("=> Loi: %s\n", resp); break;
+    }
+}
+
+/* Gửi 1 lệnh điều khiển, chờ kết quả và in ra.
+ * Thành công: "130 RESULT <n>" rồi n dòng output. */
+static void run_job(Conn *c, const char *cmd)
+{
+    if (strlen(cmd) + 2 > MAX_LINE) {
+        printf("=> Noi dung qua dai (toi da khoang %d ky tu).\n", MAX_LINE - 100);
+        return;
+    }
+
+    printf("Dang cho may tra loi (toi da %d giay)...\n", JOB_TIMEOUT);
+    char resp[MAX_LINE];
+    int code = request(c, cmd, resp, sizeof(resp));
+    if (code != RES_RESULT) {
+        print_job_error(code, resp);
+        return;
+    }
+
+    int n = parse_count(resp);
+    printf("----- Ket qua (%d dong) -----\n", n);
+    for (int i = 0; i < n; i++) {       /* Phải đọc đủ n dòng */
+        char line[MAX_LINE];
+        recv_data_line(c, line, sizeof(line));
+        printf("%s\n", line);
+    }
+    printf("-----------------------------\n");
+}
+
+/* 3. Gửi thông báo */
+static void do_notify(Conn *c)
+{
+    char host[MAX_HOSTNAME], text[MAX_LINE];
+    if (choose_agent(host, sizeof(host)) < 0 || read_text("Noi dung: ", text, sizeof(text)) < 0)
+        return;
+    /* cmd đủ lớn cho tên lệnh + host + text; độ dài thật được kiểm tra trong run_job */
+    char cmd[MAX_LINE + MAX_HOSTNAME + 16];
+    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_NOTIFY, host, text);
+    run_job(c, cmd);
+}
+
+/* 4. Xem tiến trình */
+static void do_ps(Conn *c)
+{
+    char host[MAX_HOSTNAME];
+    if (choose_agent(host, sizeof(host)) < 0)
+        return;
+    char cmd[MAX_HOSTNAME + 16];
+    snprintf(cmd, sizeof(cmd), "%s %s", CMD_PS, host);
+    run_job(c, cmd);
+}
+
+/* 5. Tắt / khởi động lại máy */
+static void do_power(Conn *c)
+{
+    char host[MAX_HOSTNAME], choice[MAX_LINE];
+    if (choose_agent(host, sizeof(host)) < 0)
+        return;
+    if (read_input("1. Tat may (shutdown)  2. Khoi dong lai (reboot)  - Chon: ",
+                   choice, sizeof(choice)) < 0)
+        return;
+
+    const char *action;
+    if (strcmp(choice, "1") == 0)
+        action = POWER_SHUTDOWN;
+    else if (strcmp(choice, "2") == 0)
+        action = POWER_REBOOT;
+    else {
+        printf("=> Lua chon khong hop le.\n");
+        return;
+    }
+
+    char question[MAX_LINE];
+    snprintf(question, sizeof(question), "Xac nhan %s may %s?", action, host);
+    if (!confirm(question)) {
+        printf("=> Da huy.\n");
+        return;
+    }
+    char cmd[MAX_HOSTNAME + 32];
+    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_POWER, host, action);
+    run_job(c, cmd);
+}
+
+/* 6. Chạy lệnh từ xa */
+static void do_exec(Conn *c)
+{
+    char host[MAX_HOSTNAME], command[MAX_LINE];
+    if (choose_agent(host, sizeof(host)) < 0 || read_text("Cau lenh: ", command, sizeof(command)) < 0)
+        return;
+
+    char question[MAX_LINE + MAX_HOSTNAME + 32];
+    snprintf(question, sizeof(question), "Chay \"%s\" tren may %s?", command, host);
+    if (!confirm(question)) {
+        printf("=> Da huy.\n");
+        return;
+    }
+    char cmd[MAX_LINE + MAX_HOSTNAME + 16];
+    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_EXEC, host, command);
+    run_job(c, cmd);
+}
+
+/* 7. Đăng xuất */
 static void do_logout(Conn *c)
 {
     char resp[MAX_LINE];
@@ -242,7 +424,11 @@ int main(int argc, char *argv[])
         printf("\n===== QUAN LY PHONG MAY =====\n");
         printf("1. Dang nhap\n");
         printf("2. Xem danh sach may\n");
-        printf("3. Dang xuat\n");
+        printf("3. Gui thong bao\n");
+        printf("4. Xem tien trinh\n");
+        printf("5. Tat / khoi dong lai may\n");
+        printf("6. Chay lenh tu xa\n");
+        printf("7. Dang xuat\n");
         printf("0. Thoat\n");
         if (read_input("Chon: ", choice, sizeof(choice)) < 0)
             break;                      /* Ctrl+D: coi như chọn Thoát */
@@ -252,6 +438,14 @@ int main(int argc, char *argv[])
         else if (strcmp(choice, "2") == 0)
             do_list(&conn);
         else if (strcmp(choice, "3") == 0)
+            do_notify(&conn);
+        else if (strcmp(choice, "4") == 0)
+            do_ps(&conn);
+        else if (strcmp(choice, "5") == 0)
+            do_power(&conn);
+        else if (strcmp(choice, "6") == 0)
+            do_exec(&conn);
+        else if (strcmp(choice, "7") == 0)
             do_logout(&conn);
         else if (strcmp(choice, "0") == 0)
             break;
