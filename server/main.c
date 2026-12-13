@@ -213,6 +213,9 @@ int main(int argc, char *argv[])
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
 
+    /* Mở log trước, để cảnh báo khi đọc file tài khoản cũng được ghi vào server.log */
+    log_open(LOG_FILE);
+
     /* Đọc tài khoản admin trước khi mở port: không có tài khoản nào
      * thì không admin nào đăng nhập được, nên dừng luôn và báo lỗi. */
     int n_accounts = accounts_load(accounts_file);
@@ -229,7 +232,6 @@ int main(int argc, char *argv[])
     if (listen_fd < 0)
         return 1;
 
-    log_open(LOG_FILE);
     write_log("[server] starting on port %ld...", port);
     write_log("[server] loaded %d admin account(s) from %s", n_accounts, accounts_file);
 
