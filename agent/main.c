@@ -1,14 +1,20 @@
 /*
  * agent/main.c - Chương trình agent chạy trên từng máy trong phòng lab
  *
- * Cách dùng: ./bin/agent <server_ip> <port> [hostname]
+ * Cách dùng: ./bin/agent [tuỳ chọn] <server> <port> [hostname]
+ *   server:   IP hoặc tên miền của server (vd tên DNS public của EC2).
  *   hostname: tuỳ chọn, mặc định lấy bằng gethostname().
  *             Dùng khi chạy nhiều agent trên cùng 1 máy để demo.
+ *   Tuỳ chọn (đặt ở bất kỳ vị trí nào):
+ *     --allow-exec   cho phép admin chạy lệnh (EXEC); mặc định từ chối (307)
+ *     --allow-power  tắt/khởi động lại máy thật; mặc định chỉ giả lập
+ *     --no-popup     NOTIFY chỉ in ra terminal, không hiện popup
  *
  * Hoạt động:
  *   1. Kết nối server, gửi "HELLO AGENT <hostname> <ip>", chờ "100 OK".
  *   2. Cứ HEARTBEAT_INTERVAL giây gửi "HEARTBEAT <hostname> cpu=<n> ram=<n>".
- *   3. Server đóng kết nối -> in thông báo và thoát. Ctrl+C -> gửi QUIT rồi thoát.
+ *   3. Nhận "JOB ..." từ server -> thực hiện (agent/jobs.c), trả OUT/END.
+ *   4. Server đóng kết nối -> in thông báo và thoát. Ctrl+C -> gửi QUIT rồi thoát.
  */
 
 #include <arpa/inet.h>
@@ -22,6 +28,8 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 
+#include "jobs.h"
+#include "net.h"
 #include "protocol.h"
 #include "stream.h"
 
@@ -36,33 +44,11 @@ static void on_sigint(int sig)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s <server_ip> <port> [hostname]\n", prog);
+    fprintf(stderr, "Usage: %s [--allow-exec] [--allow-power] [--no-popup] "
+                    "<server> <port> [hostname]\n", prog);
     fprintf(stderr, "Vi du: %s 127.0.0.1 %d\n", prog, DEFAULT_PORT);
-}
-
-/* Kết nối TCP tới ip:port. Trả socket, hoặc -1 nếu lỗi. */
-static int connect_server(const char *ip, int port)
-{
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((unsigned short)port);
-    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {   /* Chuỗi IP -> dạng số */
-        fprintf(stderr, "[agent] IP khong hop le: %s\n", ip);
-        return -1;
-    }
-
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        perror("socket");
-        return -1;
-    }
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("connect");
-        close(fd);
-        return -1;
-    }
-    return fd;
+    fprintf(stderr, "       %s --allow-exec monitor.example.com %d lab1-pc01\n",
+            prog, DEFAULT_PORT);
 }
 
 /* Ký tự được phép trong hostname theo giao thức: chữ, số, '-', '_', '.' */
@@ -199,16 +185,35 @@ static int send_heartbeat(int fd, const char *hostname)
 
 int main(int argc, char *argv[])
 {
-    if (argc != 3 && argc != 4) {
+    /* Tách các cờ "--..." ra khỏi tham số vị trí (server, port, hostname) */
+    AgentOptions opt = { 0, 0, 1 };
+    const char *pos[3];
+    int npos = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--allow-exec") == 0)
+            opt.allow_exec = 1;
+        else if (strcmp(argv[i], "--allow-power") == 0)
+            opt.allow_power = 1;
+        else if (strcmp(argv[i], "--no-popup") == 0)
+            opt.popup = 0;
+        else if (strncmp(argv[i], "--", 2) == 0 || npos == 3) {
+            if (strncmp(argv[i], "--", 2) == 0)
+                fprintf(stderr, "[agent] tuy chon khong hop le: %s\n", argv[i]);
+            print_usage(argv[0]);
+            return 1;
+        } else
+            pos[npos++] = argv[i];
+    }
+    if (npos != 2 && npos != 3) {
         print_usage(argv[0]);
         return 1;
     }
 
-    const char *server_ip = argv[1];
+    const char *server_host = pos[0];
     char *end;
-    long port = strtol(argv[2], &end, 10);
+    long port = strtol(pos[1], &end, 10);
     if (*end != '\0' || port <= 0 || port > 65535) {
-        fprintf(stderr, "[agent] port khong hop le: %s\n", argv[2]);
+        fprintf(stderr, "[agent] port khong hop le: %s\n", pos[1]);
         return 1;
     }
 
@@ -228,20 +233,23 @@ int main(int argc, char *argv[])
     srand((unsigned)(time(NULL) ^ getpid()));   /* Mỗi agent 1 dãy số ngẫu nhiên khác */
 
     char hostname[MAX_HOSTNAME];
-    if (argc == 4) {
+    if (npos == 3) {
         /* Báo lỗi ngay thay vì kết nối rồi mới bị server trả 201 BAD_SYNTAX */
-        if (!valid_hostname(argv[3])) {
-            fprintf(stderr, "[agent] hostname khong hop le: %s\n", argv[3]);
+        if (!valid_hostname(pos[2])) {
+            fprintf(stderr, "[agent] hostname khong hop le: %s\n", pos[2]);
             fprintf(stderr, "        (1-%d ky tu, chi gom chu, so, '-', '_', '.')\n",
                     MAX_HOSTNAME - 1);
             return 1;
         }
-        snprintf(hostname, sizeof(hostname), "%s", argv[3]);
+        snprintf(hostname, sizeof(hostname), "%s", pos[2]);
     } else
         get_hostname(hostname, sizeof(hostname));
 
-    printf("[agent] connecting to %s:%ld...\n", server_ip, port);
-    int fd = connect_server(server_ip, (int)port);
+    printf("[agent] connecting to %s:%ld...\n", server_host, port);
+    printf("[agent] quyen: EXEC %s, POWER %s\n",
+           opt.allow_exec ? "BAT" : "tat (tra 307)",
+           opt.allow_power ? "THAT" : "gia lap");
+    int fd = tcp_connect(server_host, (int)port);
     if (fd < 0)
         return 1;
 
@@ -310,9 +318,19 @@ int main(int argc, char *argv[])
                 close(fd);
                 return 1;
             }
-            /* Thành công thì HEARTBEAT không có phản hồi; có dòng gửi về là lỗi */
+            /* Dòng "JOB ..." -> thực hiện lệnh điều khiển.
+             * Dòng khác: HEARTBEAT thành công không có phản hồi, nên đó là báo lỗi -> in ra. */
             while ((n = conn_get_line(&conn, line, sizeof(line))) != STREAM_NO_LINE) {
-                if (n >= 0)
+                if (n < 0)
+                    continue;
+                if (strncmp(line, CMD_JOB, strlen(CMD_JOB)) == 0 &&
+                    (line[strlen(CMD_JOB)] == ' ' || line[strlen(CMD_JOB)] == '\0')) {
+                    if (handle_job(fd, line, &opt) < 0) {
+                        printf("[agent] mat ket noi toi server, thoat.\n");
+                        close(fd);
+                        return 1;
+                    }
+                } else
                     printf("[agent] <- %s\n", line);
             }
         }
@@ -323,7 +341,8 @@ int main(int argc, char *argv[])
                 close(fd);
                 return 1;
             }
-            next_hb += HEARTBEAT_INTERVAL;
+            /* Tính từ bây giờ: sau 1 job chạy lâu không gửi dồn nhiều heartbeat */
+            next_hb = time(NULL) + HEARTBEAT_INTERVAL;
         }
     }
 
