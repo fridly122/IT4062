@@ -297,6 +297,92 @@ static int valid_pid(const char *s)
     return atoi(s) >= 2;
 }
 
+/* Đích của NOTIFY nhiều máy: "*" (mọi máy online) hoặc "pc01,pc02,..." (có dấu phẩy) */
+static int is_multi_target(const char *t)
+{
+    return strcmp(t, "*") == 0 || strchr(t, ',') != NULL;
+}
+
+/* Tách "pc01,pc02,..." vào hosts[], bỏ hostname trùng. Trả số máy, hoặc -1 nếu sai
+ * (phần rỗng, hostname sai định dạng, quá MAX_TARGETS máy). "*" trả 0 (chưa biết máy nào). */
+static int parse_targets(const char *t, char hosts[][MAX_HOSTNAME])
+{
+    if (strcmp(t, "*") == 0)
+        return 0;
+    int n = 0;
+    const char *p = t;
+    for (;;) {
+        size_t len = strcspn(p, ",");
+        char host[MAX_LINE];
+        memcpy(host, p, len);
+        host[len] = '\0';
+        if (!valid_hostname(host))
+            return -1;
+        int dup = 0;
+        for (int i = 0; i < n; i++)
+            dup = dup || strcmp(hosts[i], host) == 0;
+        if (!dup) {
+            if (n == MAX_TARGETS)
+                return -1;
+            snprintf(hosts[n++], MAX_HOSTNAME, "%s", host);
+        }
+        if (p[len] == '\0')
+            return n;
+        p += len + 1;
+    }
+}
+
+/* NOTIFY tới nhiều máy: mỗi máy 1 job trong cùng 1 nhóm (jobs.h). Admin nhận 1 kết quả
+ * tổng hợp "130 RESULT <n>" + mỗi máy 1 dòng "<hostname> <mã> <TÊN_MÃ>". */
+static void notify_multi(Client *cl, const char *targets, const char *text)
+{
+    static char hosts[MAX_TARGETS][MAX_HOSTNAME];
+    int n = parse_targets(targets, hosts);
+
+    if (n == 0) {                               /* "*": mọi máy đang online */
+        for (int i = 0; i < MAX_AGENTS && n < MAX_TARGETS; i++) {
+            AgentInfo *a = agent_get(i);
+            if (a->used && a->online && find_agent_slot(i) >= 0)
+                snprintf(hosts[n++], MAX_HOSTNAME, "%s", a->hostname);
+        }
+        if (n == 0) {
+            send_response(cl, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+            return;
+        }
+    }
+
+    int gid = group_begin((int)(cl - clients), n);
+    if (gid < 0) {
+        send_response(cl, RES_SERVER_ERR, "SERVER_ERR");
+        return;
+    }
+    write_log("admin '%s' -> %s (%d may): NOTIFY %s", cl->username, targets, n, text);
+
+    for (int i = 0; i < n; i++) {
+        int idx = agent_find(hosts[i]);
+        int agent_slot = idx >= 0 ? find_agent_slot(idx) : -1;
+        if (idx < 0) {
+            group_set(gid, i, hosts[i], RES_AGENT_NOT_FOUND, "AGENT_NOT_FOUND");
+            continue;
+        }
+        if (!agent_get(idx)->online || agent_slot < 0) {
+            group_set(gid, i, hosts[i], RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+            continue;
+        }
+        Job *job = job_create((int)(cl - clients), agent_slot, CMD_NOTIFY, hosts[i]);
+        if (job == NULL) {
+            group_set(gid, i, hosts[i], RES_SERVER_ERR, "SERVER_ERR");
+            continue;
+        }
+        job_set_group(job, gid, i);
+        char line[MAX_LINE];
+        snprintf(line, sizeof(line), "%s %d %s %s", CMD_JOB, job->id, CMD_NOTIFY, text);
+        if (send_line(clients[agent_slot].conn.fd, line) < 0)
+            job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+    }
+    group_end(gid);     /* Mọi máy đều lỗi ngay -> admin nhận kết quả luôn */
+}
+
 /* NOTIFY <host> <nội dung...> | PS <host> | POWER <host> shutdown|reboot |
  * EXEC <host> <câu lệnh...> | KILL <host> <pid>
  * Tạo job, gửi "JOB <id> <loại> [tham số]" xuống agent. Admin CHƯA nhận phản hồi:
@@ -318,15 +404,24 @@ static void cmd_control(Client *cl, int argc, char *argv[])
         ok = argc == 3 && (strcmp(arg, POWER_SHUTDOWN) == 0 ||
                            strcmp(arg, POWER_REBOOT) == 0);
 
+    /* NOTIFY được gửi tới nhiều máy: "*" hoặc danh sách cách nhau bởi dấu phẩy */
+    static char tmp_hosts[MAX_TARGETS][MAX_HOSTNAME];
+    int multi = strcmp(type, CMD_NOTIFY) == 0 && is_multi_target(argv[1]);
+    int target_ok = multi ? parse_targets(argv[1], tmp_hosts) >= 0 : valid_hostname(argv[1]);
+
     /* Dòng "JOB <id> <loại> <tham số>" phải vừa MAX_LINE (id tối đa 9 chữ số) */
     size_t job_len = strlen("JOB 123456789 ") + strlen(type) +
                      (arg ? 1 + strlen(arg) : 0) + 2;
-    if (!ok || !valid_hostname(argv[1]) || job_len > MAX_LINE) {
+    if (!ok || !target_ok || job_len > MAX_LINE) {
         send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
         return;
     }
     if (!cl->logged_in) {
         send_response(cl, RES_NOT_LOGGED_IN, "NOT_LOGGED_IN");
+        return;
+    }
+    if (multi) {
+        notify_multi(cl, argv[1], arg);
         return;
     }
 

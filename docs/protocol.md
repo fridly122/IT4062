@@ -15,6 +15,7 @@ Hai file phải luôn khớp nhau.
 **Thay đổi ở phiên bản 3:**
 - `HELLO` có thêm tham số `<khoá>` để server **xác thực agent** (mục 3.1).
 - Thêm lệnh `KILL` kết thúc tiến trình (mục 4.6) và mã `309 NO_SUCH_PROCESS`.
+- `NOTIFY` gửi được tới **nhiều máy** trong 1 lệnh: `*` (cả phòng) hoặc `pc01,pc02,...` (mục 4.2).
 
 ---
 
@@ -340,6 +341,34 @@ Các lỗi chung cho mọi lệnh điều khiển (trả ngay, không tạo job)
   server -> admin : da hien thong bao
   ```
 
+**Gửi tới nhiều máy:** thay `<hostname>` bằng
+
+- `*` — mọi máy đang `online` (cả phòng). Không có máy nào online → `306 AGENT_OFFLINE`.
+- `<h1>,<h2>,...` — danh sách hostname cách nhau bởi dấu phẩy, không có dấu cách, tối đa
+  `MAX_TARGETS` = 64 máy; hostname trùng chỉ tính 1 lần. Phần rỗng (`pc01,,pc02`), hostname sai
+  định dạng → `201 BAD_SYNTAX`.
+
+Server tạo **1 job cho mỗi máy** (gửi `JOB` tới các agent cùng lúc), các job này thuộc 1
+**nhóm**. Admin vẫn chỉ chờ 1 phản hồi: khi mọi máy đã xong (hoặc lỗi, hoặc quá
+`JOB_TIMEOUT`), admin nhận `130 RESULT <n>` + **mỗi máy 1 dòng** theo đúng thứ tự trong lệnh:
+`<hostname> <mã> <TÊN_MÃ>` (output riêng của từng agent bị bỏ). Máy không tồn tại / offline có
+kết quả ngay, không làm lỗi cả lệnh.
+
+```
+admin  -> server: NOTIFY pc01,pc02,pc09 Het gio
+server -> agent pc01: JOB 21 NOTIFY Het gio
+server -> agent pc02: JOB 22 NOTIFY Het gio
+agent pc02 -> server: OUT 22 da hien thong bao
+agent pc02 -> server: END 22 100 OK
+agent pc01 -> server: END 21 100 OK
+server -> admin : 130 RESULT 3
+server -> admin : pc01 100 OK
+server -> admin : pc02 100 OK
+server -> admin : pc09 306 AGENT_OFFLINE
+```
+
+Chỉ `NOTIFY` nhận nhiều máy; `PS`, `POWER`, `EXEC`, `KILL` với `*` hoặc dấu phẩy → `201`.
+
 ### 4.3. `PS` — xem tiến trình của máy
 
 - **Ai gửi:** admin đã đăng nhập.
@@ -460,7 +489,7 @@ Các lỗi chung cho mọi lệnh điều khiển (trả ngay, không tạo job)
 | `LOGIN`       | admin        | `LOGIN <username> <password>`          | `110 LOGIN_OK`       |
 | `LOGOUT`      | admin        | `LOGOUT`                               | `100 OK`             |
 | `LIST_AGENTS` | admin        | `LIST_AGENTS`                          | `120 LIST <n>` + n dòng |
-| `NOTIFY`      | admin        | `NOTIFY <hostname> <nội dung...>`      | `130 RESULT <n>` + n dòng |
+| `NOTIFY`      | admin        | `NOTIFY <hostname>\|<h1,h2,...>\|* <nội dung...>` | `130 RESULT <n>` + n dòng |
 | `PS`          | admin        | `PS <hostname>`                        | `130 RESULT <n>` + n dòng |
 | `POWER`       | admin        | `POWER <hostname> shutdown\|reboot`    | `130 RESULT <n>` + n dòng |
 | `EXEC`        | admin        | `EXEC <hostname> <câu lệnh...>`        | `130 RESULT <n>` + n dòng |

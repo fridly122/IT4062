@@ -125,6 +125,10 @@
           border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
   .choice { display: flex; gap: 10px; margin-bottom: 12px; }
   .killrow { margin-bottom: 10px; }
+  .targets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; max-height: 150px; overflow: auto; }
+  .targets label { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
+                   border-radius: 8px; padding: 4px 8px; margin: 0; font-weight: 500; }
+  .targets input { width: auto; margin: 0; }
   .out .ln { display: block; min-height: 1.35em; }
   .killrow ~ #m-result .ln { cursor: pointer; }
   .killrow ~ #m-result .ln:hover { background: #e8effd; }
@@ -199,7 +203,7 @@
           <button data-f="offline">Offline</button>
         </div>
         <span class="spacer"></span>
-        <button class="primary" id="notify-all">Thông báo cả phòng</button>
+        <button class="primary" id="notify-all">Thông báo nhiều máy</button>
       </div>
       <div class="grid" id="grid"></div>
     </div>
@@ -548,26 +552,43 @@ function openAction(type, host) {
   }
 }
 
-/* Thông báo cho mọi máy online cùng lúc (mỗi máy 1 job, chạy song song) */
+/* Thông báo tới nhiều máy trong 1 lệnh: server tự chia thành nhiều job (NOTIFY * hoặc
+ * NOTIFY pc01,pc02,...) và trả 1 kết quả, mỗi máy 1 dòng "<hostname> <mã> <TÊN>". */
 $("notify-all").addEventListener("click", () => {
-  const on = [...machines.values()].filter((m) => m.status === "online").map((m) => m.host);
+  const on = [...machines.values()].filter((m) => m.status === "online").map((m) => m.host).sort();
   if (!on.length) return toast("Không có máy nào online.");
-  modal(`Thông báo cả phòng (${on.length} máy online)`,
-    `<label for="m-text">Nội dung thông báo</label>
+  const boxes = on.map((h) => `<label><input type="checkbox" class="tg" value="${esc(h)}" checked>${esc(h)}</label>`).join("");
+  modal(`Thông báo nhiều máy (${on.length} máy online)`,
+    `<label>Gửi tới <a href="#" id="m-all">chọn tất cả</a> · <a href="#" id="m-none">bỏ chọn</a></label>
+     <div class="targets">${boxes}</div>
+     <label for="m-text">Nội dung thông báo</label>
      <textarea id="m-text" rows="3" placeholder="Ví dụ: Hết giờ thực hành, vui lòng lưu bài và tắt máy."></textarea>
      <div class="result" id="m-result"></div>`,
-    [["Đóng", "", closeModal], ["Gửi tất cả", "primary", async function () {
+    [["Đóng", "", closeModal], ["Gửi", "primary", async function () {
       const t = $("m-text").value.trim();
       if (!t) return $("m-text").focus();
+      const picked = [...document.querySelectorAll(".tg:checked")].map((c) => c.value);
+      if (!picked.length) return toast("Chưa chọn máy nào.");
+      /* Chọn hết máy online -> "*" (cả phòng); ngược lại gửi danh sách */
+      const target = picked.length === on.length ? "*" : picked.join(",");
       this.disabled = true;
-      $("m-result").innerHTML = `<div class="status wait"><span class="spin"></span>Đang gửi tới ${on.length} máy...</div>`;
-      const res = await Promise.all(on.map((h) => runJob("NOTIFY", h, t).then((r) => [h, r])));
-      const okN = res.filter(([, r]) => r.code === 130).length;
-      $("m-result").innerHTML = `<div class="status ${okN === on.length ? "ok" : "bad"}">Đã gửi ${okN}/${on.length} máy</div>
-        <pre class="out">${esc(res.map(([h, r]) => (r.code === 130 ? "✓ " : "✗ ") + h + "  " + describe(r)).join("\n"))}</pre>`;
-      log(okN === on.length ? "ok" : "bad", `Thông báo cả phòng: ${esc(t)} — ${okN}/${on.length} máy`);
+      $("m-result").innerHTML = `<div class="status wait"><span class="spin"></span>Đang gửi tới ${picked.length} máy...</div>`;
+      const res = await runJob("NOTIFY", target, t);
+      if (res.code !== 130) {
+        $("m-result").innerHTML = `<div class="status bad">✗ ${esc(describe(res))}</div>`;
+      } else {
+        const rows = res.lines.map((l) => l.split(" "));
+        const okN = rows.filter((r) => r[1] === "100").length;
+        $("m-result").innerHTML = `<div class="status ${okN === rows.length ? "ok" : "bad"}">Đã gửi ${okN}/${rows.length} máy</div>
+          <pre class="out">${esc(rows.map((r) => (r[1] === "100" ? "✓ " : "✗ ") + r[0] + "  " +
+            (r[1] === "100" ? "OK" : CODE_TEXT[r[1]] || r[2])).join("\n"))}</pre>`;
+        log(okN === rows.length ? "ok" : "bad",
+            `Thông báo ${target === "*" ? "cả phòng" : rows.length + " máy"}: ${esc(t)} — ${okN}/${rows.length} máy`);
+      }
       this.disabled = false;
     }]]);
+  $("m-all").addEventListener("click", (e) => { e.preventDefault(); document.querySelectorAll(".tg").forEach((c) => (c.checked = true)); });
+  $("m-none").addEventListener("click", (e) => { e.preventDefault(); document.querySelectorAll(".tg").forEach((c) => (c.checked = false)); });
 });
 
 /* ==================== Khởi động ==================== */

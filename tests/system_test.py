@@ -372,6 +372,9 @@ def test_admin_menu(tmp):
             "3", "1", "Het\tgio",               # Tab -> dấu cách
             "3", "1", long_text,                # Quá dài
             "3", "pc/01", "abc",                # Server trả 201
+            "3", "*", "Ca phong chu y",         # Cả phòng (chỉ pc01 online)
+            "3", "1,pc02,pc99", "Nhieu may",    # Nhiều máy: OK / offline / không tồn tại
+            "3", "1,x y",                       # 1 máy trong danh sách sai
             "4", "pc01",
             "4", "pc99",                        # 305
             "4", "pc02",                        # 306
@@ -400,6 +403,10 @@ def test_admin_menu(tmp):
         check("admin: NOTIFY gui noi dung (tab -> dau cach), in ket qua",
               "da hien thong bao: Het gio" in out and "Ket qua (1 dong)" in out, out[-600:])
         check("admin: noi dung qua dai -> bao loi, khong gui", "Noi dung qua dai" in out)
+        check("admin: NOTIFY * va danh sach nhieu may -> bang ket qua tung may",
+              "Ket qua (1 may)" in out and "Da gui toi 1/1 may" in out and
+              "Ket qua (3 may)" in out and "AGENT_OFFLINE" in out and "AGENT_NOT_FOUND" in out and
+              "Da gui toi 1/3 may" in out and out.count("Hostname khong hop le") == 2, out[-1500:])
         check("admin: loi 201 / 305 / 306 / 300 -> thong bao de hieu",
               "Sai cu phap" in out and "Khong tim thay may nay" in out and
               "May dang offline" in out and out.count("Ban can dang nhap truoc") == 1)

@@ -340,17 +340,18 @@ static int api_job(int fd, const HttpRequest *req)
         return 401;
     }
 
-    char type[16], host[MAX_HOSTNAME + 8], arg[MAX_LINE];
+    /* host: 1 máy, hoặc với NOTIFY: "*" / "pc01,pc02,..." (server kiểm tra từng tên) */
+    char type[16], host[MAX_LINE], arg[MAX_LINE];
     if (form_get(req->body, "type", type, sizeof(type)) < 0 ||
         form_get(req->body, "host", host, sizeof(host)) < 0 ||
-        !valid_word(host, MAX_HOSTNAME)) {
+        !valid_word(host, strcmp(type, CMD_NOTIFY) == 0 ? sizeof(host) : MAX_HOSTNAME)) {
         send_error(fd, 400, "Thiếu hoặc sai loại lệnh / tên máy.");
         return 400;
     }
     if (form_get(req->body, "arg", arg, sizeof(arg)) < 0)
         arg[0] = '\0';
 
-    char cmd[MAX_LINE * 2];
+    char cmd[MAX_LINE * 3];
     if (strcmp(type, CMD_PS) == 0)
         snprintf(cmd, sizeof(cmd), "%s %s", CMD_PS, host);
     else if (strcmp(type, CMD_POWER) == 0 &&

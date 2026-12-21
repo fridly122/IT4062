@@ -155,6 +155,15 @@ def test_web(tmp):
         check("POWER reboot: 130", r["code"] == 130 and r["lines"] == ["SIMULATED reboot"], r)
         st, r = b.job("EXEC", "pc01", "uptime")
         check("EXEC: 130 + output", r["code"] == 130 and r["lines"][0] == "ket qua cua uptime", r)
+        st, r = b.job("NOTIFY", "*", "Ca lop chu y")
+        check("NOTIFY * (ca phong): 1 dong moi may online",
+              r["code"] == 130 and r["lines"] == ["pc01 100 OK"], r)
+        st, r = b.job("NOTIFY", "pc01,pc02,pc99", "Nhieu may")
+        check("NOTIFY danh sach may: ket qua tung may",
+              r["code"] == 130 and r["lines"] == ["pc01 100 OK", "pc02 306 AGENT_OFFLINE",
+                                                  "pc99 305 AGENT_NOT_FOUND"], r)
+        st, r = b.job("PS", "pc01,pc02")
+        check("PS danh sach may -> server tra 201", r["code"] == 201, r)
         st, r = b.job("KILL", "pc01", "4321")
         check("KILL: 130 + ket qua", r["code"] == 130 and
               r["lines"] == ["da ket thuc pid 4321 (sleep) bang SIGTERM"], r)

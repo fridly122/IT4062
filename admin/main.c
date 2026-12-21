@@ -6,7 +6,7 @@
  * Menu:
  *   1. Đăng nhập              -> LOGIN <username> <password>
  *   2. Xem danh sách máy      -> LIST_AGENTS
- *   3. Gửi thông báo          -> NOTIFY <hostname> <nội dung...>
+ *   3. Gửi thông báo          -> NOTIFY <hostname>|<h1,h2,...>|* <nội dung...>
  *   4. Xem tiến trình         -> PS <hostname>
  *   5. Tắt / khởi động lại    -> POWER <hostname> shutdown|reboot
  *   6. Chạy lệnh từ xa        -> EXEC <hostname> <câu lệnh...>
@@ -190,14 +190,10 @@ static void do_list(Conn *c)
 
 /* ==================== Lệnh điều khiển (3-6) ==================== */
 
-/* Chọn máy: nhập STT của lần xem danh sách gần nhất, hoặc gõ hostname.
- * Trả 0 và ghi hostname vào host nếu hợp lệ, -1 nếu không. */
-static int choose_agent(char *host, int size)
+/* Đổi 1 lựa chọn (STT của lần xem danh sách gần nhất, hoặc hostname) thành hostname.
+ * Trả 0 nếu hợp lệ, -1 nếu không (đã in lý do). */
+static int resolve_agent(const char *input, char *host, int size)
 {
-    char input[MAX_LINE];
-    if (read_input("Chon may (STT trong danh sach, hoac hostname): ", input, sizeof(input)) < 0)
-        return -1;
-
     /* Toàn chữ số -> STT */
     if (input[0] != '\0' && strspn(input, "0123456789") == strlen(input)) {
         int stt = atoi(input);
@@ -213,11 +209,54 @@ static int choose_agent(char *host, int size)
         return 0;
     }
 
-    if (!valid_word(input) || strlen(input) >= MAX_HOSTNAME) {
+    if (!valid_word(input) || strlen(input) >= MAX_HOSTNAME || strchr(input, ',') != NULL) {
         printf("=> Hostname khong hop le.\n");
         return -1;
     }
     snprintf(host, size, "%.*s", MAX_HOSTNAME - 1, input);
+    return 0;
+}
+
+/* Chọn 1 máy. Trả 0 và ghi hostname vào host nếu hợp lệ, -1 nếu không. */
+static int choose_agent(char *host, int size)
+{
+    char input[MAX_LINE];
+    if (read_input("Chon may (STT trong danh sach, hoac hostname): ", input, sizeof(input)) < 0)
+        return -1;
+    return resolve_agent(input, host, size);
+}
+
+/* Chọn 1 hoặc nhiều máy cho NOTIFY: "*" = mọi máy online, hoặc nhiều lựa chọn cách nhau
+ * bởi dấu phẩy, vd "1,3,lab1-pc05". Ghi vào out dạng server hiểu: "*" hoặc "h1,h2,...". */
+static int choose_targets(char *out, int size)
+{
+    char input[MAX_LINE];
+    if (read_input("Chon may (STT, hostname; nhieu may cach nhau dau phay; * = ca phong): ",
+                   input, sizeof(input)) < 0)
+        return -1;
+    if (strcmp(input, "*") == 0) {
+        snprintf(out, size, "*");
+        return 0;
+    }
+
+    int len = 0;
+    out[0] = '\0';
+    char *save = NULL;
+    for (char *tok = strtok_r(input, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        char host[MAX_HOSTNAME];
+        if (resolve_agent(tok, host, sizeof(host)) < 0)
+            return -1;
+        int n = snprintf(out + len, size - len, "%s%s", len ? "," : "", host);
+        if (n >= size - len) {
+            printf("=> Danh sach may qua dai.\n");
+            return -1;
+        }
+        len += n;
+    }
+    if (len == 0) {
+        printf("=> Hostname khong hop le.\n");
+        return -1;
+    }
     return 0;
 }
 
@@ -267,8 +306,9 @@ static void print_job_error(int code, const char *resp)
 }
 
 /* Gửi 1 lệnh điều khiển, chờ kết quả và in ra.
- * Thành công: "130 RESULT <n>" rồi n dòng output. */
-static void run_job(Conn *c, const char *cmd)
+ * Thành công: "130 RESULT <n>" rồi n dòng output.
+ * multi = 1: kết quả của NOTIFY nhiều máy, mỗi dòng "<hostname> <mã> <TÊN_MÃ>". */
+static void run_job_ex(Conn *c, const char *cmd, int multi)
 {
     if (strlen(cmd) + 2 > MAX_LINE) {
         printf("=> Noi dung qua dai (toi da khoang %d ky tu).\n", MAX_LINE - 100);
@@ -284,25 +324,42 @@ static void run_job(Conn *c, const char *cmd)
     }
 
     int n = parse_count(resp);
-    printf("----- Ket qua (%d dong) -----\n", n);
+    printf("----- Ket qua (%d %s) -----\n", n, multi ? "may" : "dong");
+    int ok = 0;
     for (int i = 0; i < n; i++) {       /* Phải đọc đủ n dòng */
         char line[MAX_LINE];
         recv_data_line(c, line, sizeof(line));
+        if (multi) {
+            char host[MAX_HOSTNAME], name[32];
+            int code = 0;
+            if (sscanf(line, "%63s %d %31s", host, &code, name) == 3) {
+                printf("  %-20s %s\n", host, code == RES_OK ? "OK" : name);
+                ok += code == RES_OK;
+                continue;
+            }
+        }
         printf("%s\n", line);
     }
     printf("-----------------------------\n");
+    if (multi)
+        printf("=> Da gui toi %d/%d may.\n", ok, n);
 }
 
-/* 3. Gửi thông báo */
+static void run_job(Conn *c, const char *cmd)
+{
+    run_job_ex(c, cmd, 0);
+}
+
+/* 3. Gửi thông báo tới 1 máy, nhiều máy hoặc cả phòng */
 static void do_notify(Conn *c)
 {
-    char host[MAX_HOSTNAME], text[MAX_LINE];
-    if (choose_agent(host, sizeof(host)) < 0 || read_text("Noi dung: ", text, sizeof(text)) < 0)
+    char targets[MAX_LINE], text[MAX_LINE];
+    if (choose_targets(targets, sizeof(targets)) < 0 || read_text("Noi dung: ", text, sizeof(text)) < 0)
         return;
-    /* cmd đủ lớn cho tên lệnh + host + text; độ dài thật được kiểm tra trong run_job */
-    char cmd[MAX_LINE + MAX_HOSTNAME + 16];
-    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_NOTIFY, host, text);
-    run_job(c, cmd);
+    /* cmd đủ lớn cho tên lệnh + máy + text; độ dài thật được kiểm tra trong run_job */
+    char cmd[MAX_LINE * 2 + 16];
+    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_NOTIFY, targets, text);
+    run_job_ex(c, cmd, strcmp(targets, "*") == 0 || strchr(targets, ',') != NULL);
 }
 
 /* 4. Xem tiến trình */

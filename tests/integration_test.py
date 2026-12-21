@@ -431,6 +431,27 @@ def run_tests(port):
     check("2 admin chay job song song, moi admin nhan dung ket qua cua minh",
           la == ["cua a"] and lc == ["cua c"], repr((la, lc)))
 
+    # ---------- NOTIFY nhiều máy: "*" và danh sách ----------
+    a.send("NOTIFY * Het gio, luu bai")
+    j1, r1 = pc01.get_job()
+    j4, r4 = pc04.get_job()
+    check("NOTIFY * -> moi may online nhan JOB NOTIFY",
+          r1 == "NOTIFY Het gio, luu bai" and r4 == r1, repr((r1, r4)))
+    pc04.reply(j4, ["da hien thong bao"])
+    pc01.reply(j1, [], "500 SERVER_ERR")
+    head, lines = a.recv_multi()
+    check("NOTIFY * -> 130 RESULT <so may online>, moi may 1 dong '<host> <ma> <ten>'",
+          head == "130 RESULT %d" % len(lines) and "pc01 500 SERVER_ERR" in lines and
+          "pc04 100 OK" in lines and all(len(l.split(" ")) == 3 for l in lines), repr((head, lines)))
+    a.send("NOTIFY pc04,pc02,pc77 Nhieu may")
+    j4, _ = pc04.get_job()
+    pc04.reply(j4, [])
+    head, lines = a.recv_multi()
+    check("NOTIFY danh sach -> ket qua theo thu tu: OK / offline / khong ton tai",
+          head == "130 RESULT 3" and lines == ["pc04 100 OK", "pc02 306 AGENT_OFFLINE",
+                                               "pc77 305 AGENT_NOT_FOUND"], repr((head, lines)))
+    check("PS khong nhan danh sach may -> 201", a.req("PS pc01,pc04") == "201 BAD_SYNTAX")
+
     for x in (a, c, pc01, pc04):
         x.close()
 

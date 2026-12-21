@@ -132,6 +132,8 @@ make clean      # xoá thư mục bin/ và build/
   `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất ·
   `8` kết thúc tiến trình (theo PID xem ở mục 4) · `0` thoát.
   Ở các mục điều khiển, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
+  Mục 3 (thông báo) chọn được nhiều máy: `1,3,lab1-pc05`, hoặc `*` = cả phòng; kết quả hiện
+  từng máy (OK / offline / không tồn tại...).
   Mục 5, 6, 8 hỏi xác nhận `y/n` trước khi gửi.
 
 - `web`: giao diện web, mở `http://localhost:8080` (hoặc `http_port`) trên trình duyệt, đăng nhập

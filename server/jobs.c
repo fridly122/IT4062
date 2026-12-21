@@ -13,6 +13,17 @@
 static Job jobs[MAX_JOBS];
 static int next_id = 1;         /* Mã job tiếp theo, tăng dần */
 
+/* Nhóm job (xem jobs.h). Mã nhóm = vị trí trong mảng + 1 */
+typedef struct {
+    int  used;
+    int  admin_slot;
+    int  pending;               /* Số job chưa xong (+1 trong lúc đang tạo job) */
+    int  n;                     /* Số máy */
+    char lines[MAX_TARGETS][MAX_HOSTNAME + 32];     /* "<hostname> <mã> <TÊN_MÃ>" */
+} Group;
+
+static Group groups[MAX_GROUPS];
+
 Job *job_create(int admin_slot, int agent_slot, const char *type, const char *hostname)
 {
     for (int i = 0; i < MAX_JOBS; i++) {
@@ -78,8 +89,80 @@ static void job_free(Job *job)
     memset(job, 0, sizeof(*job));
 }
 
+/* ==================== Nhóm job ==================== */
+
+int group_begin(int admin_slot, int n_targets)
+{
+    for (int i = 0; i < MAX_GROUPS; i++) {
+        if (groups[i].used)
+            continue;
+        memset(&groups[i], 0, sizeof(groups[i]));
+        groups[i].used = 1;
+        groups[i].admin_slot = admin_slot;
+        groups[i].n = n_targets;
+        groups[i].pending = 1;  /* Giữ nhóm sống tới group_end, kể cả khi job xong ngay */
+        return i + 1;
+    }
+    return -1;
+}
+
+void group_set(int gid, int pos, const char *hostname, int code, const char *name)
+{
+    Group *g = &groups[gid - 1];
+    snprintf(g->lines[pos], sizeof(g->lines[pos]), "%s %d %s", hostname, code, name);
+}
+
+void job_set_group(Job *job, int gid, int pos)
+{
+    job->group = gid;
+    job->group_pos = pos;
+    groups[gid - 1].pending++;
+}
+
+/* Bớt 1 việc đang chờ; hết thì gửi kết quả tổng hợp cho admin và giải phóng nhóm */
+static void group_release(int gid)
+{
+    Group *g = &groups[gid - 1];
+    if (--g->pending > 0)
+        return;
+
+    Client *admin = &clients[g->admin_slot];
+    int ok = 0;
+    for (int i = 0; i < g->n; i++)
+        if (strstr(g->lines[i], " 100 OK") != NULL)
+            ok++;
+    write_log("group NOTIFY for admin '%s': %d/%d machine(s) OK", admin->username, ok, g->n);
+
+    if (admin->active) {
+        char line[MAX_LINE];
+        snprintf(line, sizeof(line), "%d RESULT %d", RES_RESULT, g->n);
+        send_line(admin->conn.fd, line);
+        for (int i = 0; i < g->n; i++)
+            send_line(admin->conn.fd, g->lines[i]);
+    }
+    memset(g, 0, sizeof(*g));
+}
+
+void group_end(int gid)
+{
+    group_release(gid);
+}
+
+/* ==================== Kết thúc job ==================== */
+
 void job_finish(Job *job, int code, const char *name)
 {
+    if (job->group) {
+        /* Job thuộc nhóm: chỉ điền kết quả của máy này, admin nhận khi cả nhóm xong */
+        int gid = job->group;
+        write_log("job #%d (%s on %s, group): %d %s", job->id, job->type, job->hostname,
+                  code, name);
+        group_set(gid, job->group_pos, job->hostname, code, name);
+        job_free(job);
+        group_release(gid);
+        return;
+    }
+
     Client *admin = &clients[job->admin_slot];
     write_log("job #%d (%s on %s) for admin '%s': %d %s, %d line(s)%s",
               job->id, job->type, job->hostname, admin->username, code, name,
@@ -128,6 +211,9 @@ void jobs_on_admin_closed(int admin_slot)
     for (int i = 0; i < MAX_JOBS; i++)
         if (jobs[i].used && jobs[i].admin_slot == admin_slot)
             job_cancel(&jobs[i]);
+    for (int i = 0; i < MAX_GROUPS; i++)
+        if (groups[i].used && groups[i].admin_slot == admin_slot)
+            memset(&groups[i], 0, sizeof(groups[i]));
 }
 
 void jobs_check_timeouts(time_t now)

@@ -17,7 +17,11 @@
 #include "client.h"
 #include "protocol.h"
 
-#define MAX_JOBS MAX_CLIENTS    /* Mỗi admin tối đa 1 job nên không cần nhiều hơn */
+/* Mỗi admin tối đa 1 lệnh đang chờ, nhưng 1 lệnh NOTIFY nhiều máy tạo nhiều job
+ * (tối đa MAX_CLIENTS - 1 máy online): đủ cho 2 admin cùng gửi cả phòng. */
+#define MAX_JOBS    (MAX_CLIENTS * 2)
+#define MAX_GROUPS  MAX_CLIENTS     /* Mỗi admin tối đa 1 nhóm đang chờ */
+#define MAX_TARGETS MAX_CLIENTS     /* NOTIFY tới tối đa 64 máy trong 1 lệnh */
 
 typedef struct {
     int    used;                    /* 1 = ô đang chứa 1 job */
@@ -30,6 +34,8 @@ typedef struct {
     char **lines;                   /* Các dòng output đã nhận (cấp phát động) */
     int    n_lines;
     int    truncated;               /* 1 = có dòng bị bỏ vì quá MAX_JOB_LINES */
+    int    group;                   /* 0 = job đơn; > 0 = thuộc nhóm (NOTIFY nhiều máy) */
+    int    group_pos;               /* Vị trí dòng kết quả của máy này trong nhóm */
 } Job;
 
 /* Tạo job mới. Trả NULL nếu hết chỗ hoặc hết bộ nhớ. */
@@ -51,10 +57,27 @@ void job_finish(Job *job, int code, const char *name);
 /* Huỷ job mà không gửi gì cho admin (vd admin đã thoát). */
 void job_cancel(Job *job);
 
+/* ---- Nhóm job: 1 lệnh admin gửi tới nhiều máy (NOTIFY *, NOTIFY pc01,pc02) ----
+ * Mỗi máy 1 job thuộc nhóm. Job xong thì điền dòng "<hostname> <mã> <TÊN_MÃ>" của máy
+ * đó (output của agent bị bỏ). Khi mọi job xong, admin nhận "130 RESULT <n>" + n dòng,
+ * theo đúng thứ tự máy trong lệnh. */
+
+/* Tạo nhóm cho n_targets máy. Trả mã nhóm (> 0), hoặc -1 nếu hết chỗ. */
+int group_begin(int admin_slot, int n_targets);
+
+/* Điền kết quả của máy thứ pos (vd máy không tồn tại: 305, không cần tạo job). */
+void group_set(int gid, int pos, const char *hostname, int code, const char *name);
+
+/* Gắn job vào nhóm: kết quả của job sẽ điền vào dòng thứ pos. */
+void job_set_group(Job *job, int gid, int pos);
+
+/* Đã tạo xong mọi job của nhóm. Nếu tất cả đã có kết quả thì gửi ngay cho admin. */
+void group_end(int gid);
+
 /* Agent ở ô agent_slot mất kết nối: các job của nó kết thúc với 306 AGENT_OFFLINE. */
 void jobs_on_agent_closed(int agent_slot);
 
-/* Admin ở ô admin_slot mất kết nối: huỷ job của admin đó. */
+/* Admin ở ô admin_slot mất kết nối: huỷ job (và nhóm) của admin đó. */
 void jobs_on_admin_closed(int admin_slot);
 
 /* Job nào quá hạn thì kết thúc với 502 AGENT_TIMEOUT. Gọi ít nhất 1 lần/giây. */

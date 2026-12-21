@@ -473,6 +473,105 @@ static void test_jobs_full(void)
     CHECK("jobs_on_agent_closed ket thuc moi job cua agent", !job_find(ida) && !job_find(idb));
 }
 
+/* ==================== NOTIFY nhiều máy (nhóm job) ==================== */
+
+/* Lấy job_id trong dòng "JOB <id> ..." agent vừa nhận (0 nếu không có) */
+static int job_id_of(const char *s)
+{
+    return strncmp(s, "JOB ", 4) == 0 ? atoi(s + 4) : 0;
+}
+
+static void test_notify_multi(void)
+{
+    int ad = new_admin();
+    int a6 = new_agent("pc06");
+    int a7 = new_agent("pc07");
+
+    const char *bad[] = {
+        "NOTIFY pc06, hi", "NOTIFY ,pc06 hi", "NOTIFY pc06,,pc07 hi", "NOTIFY pc/6,pc07 hi",
+        "NOTIFY *,pc06 hi", "NOTIFY ** hi", "PS pc06,pc07", "EXEC * ls", "NOTIFY *",
+    };
+    int all = 1;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        all = all && is(req(ad, bad[i]), "201 BAD_SYNTAX\r\n");
+    CHECK("NOTIFY nhieu may sai cu phap (9 truong hop) -> 201", all);
+
+    char many[MAX_LINE] = "NOTIFY ";           /* 65 máy khác nhau > MAX_TARGETS */
+    for (int i = 0; i <= MAX_TARGETS; i++)
+        snprintf(many + strlen(many), sizeof(many) - strlen(many), "%sh%d", i ? "," : "", i);
+    strcat(many, " x");
+    CHECK("NOTIFY qua MAX_TARGETS may -> 201", is(req(ad, many), "201 BAD_SYNTAX\r\n"));
+
+    int lo = new_client();
+    CHECK("NOTIFY * truoc LOGIN -> 300", is(req(lo, "NOTIFY * hi"), "300 NOT_LOGGED_IN\r\n"));
+    close_client(lo);
+
+    /* Danh sách có máy trùng, máy không tồn tại, máy offline (pc01) */
+    CHECK("NOTIFY danh sach: admin chua nhan gi", is(req(ad, "NOTIFY pc06,pc07,pc99,pc06,pc01 Het gio"), ""));
+    int id6 = job_id_of(got(a6));
+    CHECK("NOTIFY danh sach: moi may nhan JOB NOTIFY", id6 > 0 && strstr(out, " NOTIFY Het gio\r\n"));
+    int id7 = job_id_of(got(a7));
+    CHECK("dang cho nhom: lenh khac -> 308", id7 > 0 && is(req(ad, "LIST_AGENTS"), "308 BUSY\r\n"));
+
+    char line[64];
+    snprintf(line, sizeof(line), "OUT %d da hien thong bao", id6);
+    req(a6, line);
+    snprintf(line, sizeof(line), "END %d 100 OK", id6);
+    req(a6, line);
+    CHECK("1 may xong, may khac chua -> admin van cho", is(got(ad), ""));
+    snprintf(line, sizeof(line), "END %d 307 FORBIDDEN", id7);
+    req(a7, line);
+    CHECK("ca nhom xong -> 130 RESULT 4, moi may 1 dong theo thu tu, bo may trung",
+          is(got(ad), "130 RESULT 4\r\npc06 100 OK\r\npc07 307 FORBIDDEN\r\n"
+                      "pc99 305 AGENT_NOT_FOUND\r\npc01 306 AGENT_OFFLINE\r\n"));
+
+    /* Mọi máy đều lỗi ngay -> trả kết quả luôn, không tạo job */
+    CHECK("NOTIFY danh sach toan may loi -> tra ngay",
+          is(req(ad, "NOTIFY pc98,pc99 x"), "130 RESULT 2\r\npc98 305 AGENT_NOT_FOUND\r\n"
+                                            "pc99 305 AGENT_NOT_FOUND\r\n") && job_of_admin(ad) == NULL);
+
+    /* "*" = mọi máy online có kết nối; 1 máy quá hạn, 1 máy ngắt giữa chừng */
+    req(ad, "NOTIFY * Xin chao ca phong");
+    id6 = job_id_of(got(a6));
+    id7 = job_id_of(got(a7));
+    CHECK("NOTIFY *: ca pc06 va pc07 nhan JOB", id6 > 0 && id7 > 0);
+    close_client(a7);
+    Job *j6 = job_find(id6);
+    jobs_check_timeouts(j6->deadline + 1);
+    const char *r = got(ad);
+    CHECK("NOTIFY *: may ngat -> 306, may khong tra loi -> 502",
+          strncmp(r, "130 RESULT ", 11) == 0 && strstr(r, "pc06 502 AGENT_TIMEOUT\r\n") &&
+          strstr(r, "pc07 306 AGENT_OFFLINE\r\n") && count_lines(r) == atoi(r + 11) + 1);
+
+    /* Admin thoát giữa nhóm -> huỷ cả nhóm, END đến sau bị bỏ qua */
+    req(ad, "NOTIFY pc06,pc07 x");
+    id6 = job_id_of(got(a6));
+    close_client(ad);
+    snprintf(line, sizeof(line), "END %d 100 OK", id6);
+    CHECK("admin thoat giua nhom -> job bi huy, END bo qua", job_find(id6) == NULL &&
+          is(req(a6, line), ""));
+
+    /* Hết chỗ cho nhóm -> 500 */
+    int ad2 = new_admin();
+    int used = 0;
+    while (group_begin(ad2, 1) > 0)
+        used++;
+    CHECK("het cho nhom -> 500 SERVER_ERR", used > 0 && is(req(ad2, "NOTIFY * x"), "500 SERVER_ERR\r\n"));
+    close_client(ad2);                              /* Giải phóng các nhóm của ad2 */
+    int ad3 = new_admin();
+    CHECK("admin dong -> giai phong nhom", group_begin(ad3, 1) > 0);
+    close_client(ad3);
+    close_client(a6);
+
+    /* Không còn máy online nào có kết nối -> 306 */
+    int ad4 = new_admin();
+    int any = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        any = any || (clients[i].active && clients[i].type == CLIENT_AGENT);
+    CHECK("NOTIFY * khi khong co may online -> 306", any || is(req(ad4, "NOTIFY * x"), "306 AGENT_OFFLINE\r\n"));
+    close_client(ad4);
+}
+
 /* ==================== agents.c ==================== */
 
 static void test_agents_table(void)
@@ -521,6 +620,7 @@ int main(void)
     test_control_errors();
     test_jobs();
     test_jobs_full();
+    test_notify_multi();
     test_agents_table();
 
     return test_summary("test_server");
