@@ -83,7 +83,7 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 ```bash
 make            # build cả 4 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin, make web)
-make test       # 5 bộ unit test C (198 test, ~3 giây)
+make test       # 5 bộ unit test C (306 test, ~5 giây)
 make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin, web thật (cần python3, ~1,5 phút)
 make coverage   # đo độ phủ code bằng gcov, yêu cầu >= 90% (~1,5 phút)
 make loadtest   # kiểm thử chịu tải server (~30 giây)
@@ -159,9 +159,9 @@ Chi tiết và kết quả đo: [docs/kiem-thu.md](docs/kiem-thu.md).
 
 | Lệnh | Kết quả (macOS, M1) |
 |------|---------------------|
-| `make test` | 198/198 PASS |
-| `make itest` | 140/140 PASS |
-| `make coverage` | Unit test 96,8% (các module) · Tổng 95,3% (toàn bộ code) |
+| `make test` | 306/306 PASS |
+| `make itest` | 189/189 PASS |
+| `make coverage` | Unit test 96,8% (các module) · Tổng 95,5% (toàn bộ code) |
 | `make loadtest` | 13/13 PASS: 64 kết nối cùng lúc, ~16.000 lệnh admin/giây, p99 < 0,5 ms, không rò rỉ RAM |
 
 ## Kiểm thử thủ công
