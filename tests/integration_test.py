@@ -9,8 +9,9 @@ rồi đóng vai agent và admin qua socket để kiểm tra giao thức (docs/p
   - các lỗi: 305, 306, 307, 308, 502, agent mất kết nối giữa job...
 
 Agent ở đây là agent GIẢ LẬP (FakeAgent): tự trả lời JOB theo kịch bản của từng test,
-nên kiểm thử được server độc lập với agent thật. Agent thật (bin/agent) chỉ dùng để
-kiểm tra đăng ký + heartbeat.
+nên kiểm thử được server độc lập với agent thật. Sau đó chạy 2 agent THẬT (bin/agent):
+real01 có --allow-exec, real02 mặc định, để kiểm tra agent thực hiện JOB đúng giao thức
+(NOTIFY, PS, POWER giả lập, EXEC: 307 / exit code / cắt 200 dòng / kill sau 5 giây).
 
 Chỉ dùng thư viện chuẩn của Python 3. In PASS/FAIL từng trường hợp, trả mã 1 nếu có FAIL.
 """
@@ -28,6 +29,7 @@ BIN = os.path.join(ROOT, "bin")
 TIMEOUT = 3          # Giây chờ 1 dòng phản hồi bình thường
 JOB_TIMEOUT = 10     # Phải khớp JOB_TIMEOUT trong common/protocol.h
 MAX_JOB_LINES = 200  # Phải khớp MAX_JOB_LINES trong common/protocol.h
+EXEC_TIMEOUT = 5     # Phải khớp EXEC_TIMEOUT trong common/protocol.h
 
 results = []
 
@@ -132,7 +134,7 @@ def main():
     port = free_port()
     server = subprocess.Popen([os.path.join(BIN, "server"), str(port), "accounts.txt"],
                               cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    real_agent = None
+    real_agents = []
     try:
         # Chờ server mở port
         for _ in range(50):
@@ -144,23 +146,20 @@ def main():
 
         run_tests(port)
 
-        # Agent thật: đăng ký và gửi heartbeat được với server mới
-        real_agent = subprocess.Popen([os.path.join(BIN, "agent"), "127.0.0.1", str(port), "real01"],
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        # Agent thật: real01 cho phép EXEC, real02 mặc định.
+        # real01 dùng "localhost" (tên, không phải IP) để kiểm tra getaddrinfo.
+        agent_bin = os.path.join(BIN, "agent")
+        for args in (["--allow-exec", "--no-popup", "localhost", str(port), "real01"],
+                     ["--no-popup", "127.0.0.1", str(port), "real02"]):
+            real_agents.append(subprocess.Popen([agent_bin] + args, stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.STDOUT))
         time.sleep(0.8)
-        a = admin(port)
-        a.send("LIST_AGENTS")
-        head, lines = a.recv_multi()
-        row = [l for l in lines if l.startswith("real01 ")]
-        check("agent that (bin/agent) dang ky + heartbeat, hien online",
-              bool(row) and row[0].split(" ")[1] == "online" and row[0].split(" ")[2] != "-",
-              repr(row))
-        a.close()
+        run_real_agent_tests(port)
 
         check("server van chay sau toan bo test", server.poll() is None, "server da thoat")
     finally:
-        if real_agent:
-            real_agent.terminate()
+        for p in real_agents:
+            p.terminate()
         server.terminate()
         server.wait()
         log = open(os.path.join(tmp, "server.log")).read() if os.path.exists(
@@ -173,6 +172,72 @@ def main():
     failed = results.count(False)
     print("\n%d/%d PASS" % (len(results) - failed, len(results)))
     return 1 if failed else 0
+
+
+def job(a, line, timeout=TIMEOUT):
+    """Gửi 1 lệnh điều khiển, trả (dòng đầu, các dòng output)."""
+    a.send(line)
+    return a.recv_multi(timeout)
+
+
+def run_real_agent_tests(port):
+    a = admin(port)
+    a.send("LIST_AGENTS")
+    head, lines = a.recv_multi()
+    for host in ("real01", "real02"):
+        row = [l for l in lines if l.startswith(host + " ")]
+        check("agent that %s dang ky + heartbeat, online" % host,
+              bool(row) and row[0].split(" ")[1] == "online" and row[0].split(" ")[2] != "-",
+              repr(row))
+
+    head, out = job(a, "NOTIFY real02 Het gio, luu bai nhe")
+    check("agent that: NOTIFY -> 130 RESULT 1 'da hien thong bao'",
+          head == "130 RESULT 1" and out == ["da hien thong bao"], repr((head, out)))
+
+    head, out = job(a, "PS real02", EXEC_TIMEOUT + 2)
+    check("agent that: PS -> bang tien trinh co tieu de PID, toi da 51 dong",
+          head.startswith("130 RESULT") and out and "PID" in out[0] and 2 <= len(out) <= 51,
+          repr((head, out[:2])))
+
+    head, out = job(a, "POWER real02 reboot")
+    check("agent that: POWER mac dinh chi gia lap",
+          head == "130 RESULT 1" and out == ["SIMULATED reboot"], repr((head, out)))
+
+    a.send("EXEC real02 ls")
+    check("agent that: EXEC khi khong co --allow-exec -> 307 FORBIDDEN",
+          a.recv() == "307 FORBIDDEN")
+
+    head, out = job(a, "EXEC real01 echo hi; echo loi >&2; exit 3")
+    check("agent that: EXEC lay ca stdout + stderr va exit code",
+          head == "130 RESULT 3" and out == ["hi", "loi", "[exit code 3]"], repr((head, out)))
+
+    head, out = job(a, "EXEC real01 printf 'a\\tb'")  # \t do printf tạo ra, không gửi TAB thật
+    check("agent that: ky tu dieu khien (tab) trong output -> dau cach",
+          out == ["a b", "[exit code 0]"], repr(out))
+
+    head, out = job(a, "EXEC real01 seq 1 500")
+    check("agent that: output dai bi cat, tong <= 200 dong, van co dong exit code",
+          head == "130 RESULT %d" % MAX_JOB_LINES and out[-2] == "... (output bi cat)"
+          and out[-1] == "[exit code 0]" and out[0] == "1", repr((head, out[-3:])))
+
+    head, out = job(a, "EXEC real01 head -c 3000 /dev/zero | tr '\\0' x")
+    check("agent that: dong output qua dai bi cat cho vua MAX_LINE",
+          head == "130 RESULT 2" and 900 < len(out[0]) < 1024 and set(out[0]) == {"x"},
+          repr((head, len(out[0]) if out else 0)))
+
+    t = time.time()
+    head, out = job(a, "EXEC real01 sleep 30", EXEC_TIMEOUT + 3)
+    took = time.time() - t
+    check("agent that: lenh chay qua %ds bi kill" % EXEC_TIMEOUT,
+          out == ["[killed after %ds]" % EXEC_TIMEOUT] and EXEC_TIMEOUT - 0.5 < took < EXEC_TIMEOUT + 2,
+          "%r sau %.1fs" % (out, took))
+
+    a.send("LIST_AGENTS")
+    head, lines = a.recv_multi()
+    row = [l for l in lines if l.startswith("real01 ")]
+    check("agent that: van online sau job chay lau",
+          bool(row) and row[0].split(" ")[1] == "online", repr(row))
+    a.close()
 
 
 def run_tests(port):
