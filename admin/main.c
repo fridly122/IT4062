@@ -1,7 +1,7 @@
 /*
  * admin/main.c - Client dòng lệnh cho quản trị viên
  *
- * Cách dùng: ./bin/admin <server_ip> <port>
+ * Cách dùng: ./bin/admin <server> <port>   (server: IP hoặc tên miền)
  *
  * Menu:
  *   1. Đăng nhập              -> LOGIN <username> <password>
@@ -25,38 +25,14 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "net.h"
 #include "protocol.h"
 #include "stream.h"
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s <server_ip> <port>\n", prog);
+    fprintf(stderr, "Usage: %s <server> <port>   (server: IP hoac ten mien)\n", prog);
     fprintf(stderr, "Vi du: %s 127.0.0.1 %d\n", prog, DEFAULT_PORT);
-}
-
-/* Kết nối TCP tới ip:port. Trả socket, hoặc -1 nếu lỗi. */
-static int connect_server(const char *ip, int port)
-{
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((unsigned short)port);
-    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
-        fprintf(stderr, "[admin] IP khong hop le: %s\n", ip);
-        return -1;
-    }
-
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        perror("socket");
-        return -1;
-    }
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        perror("connect");
-        close(fd);
-        return -1;
-    }
-    return fd;
 }
 
 /* In prompt rồi đọc 1 dòng từ bàn phím (bỏ '\n' cuối).
@@ -400,7 +376,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    const char *server_ip = argv[1];
+    const char *server_host = argv[1];
     char *end;
     long port = strtol(argv[2], &end, 10);
     if (*end != '\0' || port <= 0 || port > 65535) {
@@ -410,8 +386,8 @@ int main(int argc, char *argv[])
 
     signal(SIGPIPE, SIG_IGN);   /* Server tắt đột ngột: send() trả lỗi thay vì chết */
 
-    printf("[admin] connecting to %s:%ld...\n", server_ip, port);
-    int fd = connect_server(server_ip, (int)port);
+    printf("[admin] connecting to %s:%ld...\n", server_host, port);
+    int fd = tcp_connect(server_host, (int)port);
     if (fd < 0)
         return 1;
     printf("[admin] da ket noi.\n");
