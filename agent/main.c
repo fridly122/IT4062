@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 
 #include "jobs.h"
+#include "sysinfo.h"
 #include "net.h"
 #include "protocol.h"
 #include "stream.h"
@@ -95,79 +96,12 @@ static void get_local_ip(int fd, char *out, int size)
         snprintf(out, size, "0.0.0.0");
 }
 
-/* Giới hạn giá trị vào 0..100 (giao thức chỉ nhận phần trăm hợp lệ) */
-static int clamp_percent(long long v)
-{
-    return v < 0 ? 0 : v > 100 ? 100 : (int)v;
-}
-
-/*
- * % CPU đang dùng, đọc từ dòng đầu của /proc/stat (chỉ có trên Linux):
- *     cpu  user nice system idle iowait irq softirq steal ...
- * Các số là tổng thời gian CPU (đơn vị tick) từ lúc bật máy. Lấy hiệu số giữa
- * 2 lần đọc liên tiếp:  % CPU = (Δtổng - Δrảnh) / Δtổng * 100,
- * với rảnh = idle + iowait. Lần gọi đầu tiên tính trung bình từ lúc bật máy.
- * Trả -1 nếu không đọc được (vd chạy trên macOS).
- */
-static int read_cpu_percent(void)
-{
-    static unsigned long long prev_total = 0, prev_idle = 0;   /* Lần đọc trước */
-
-    FILE *f = fopen("/proc/stat", "r");
-    if (f == NULL)
-        return -1;
-    unsigned long long user, nice, sys, idle, iowait, irq, softirq, steal = 0;
-    int n = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
-                   &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal);
-    fclose(f);
-    if (n < 7)
-        return -1;
-
-    unsigned long long idle_all = idle + iowait;
-    unsigned long long total = user + nice + sys + idle_all + irq + softirq + steal;
-    unsigned long long d_total = total - prev_total;
-    unsigned long long d_idle = idle_all - prev_idle;
-    prev_total = total;
-    prev_idle = idle_all;
-
-    if (d_total == 0)
-        return 0;
-    return clamp_percent((long long)((d_total - d_idle) * 100 / d_total));
-}
-
-/*
- * % RAM đang dùng, đọc từ /proc/meminfo (chỉ có trên Linux):
- *     % RAM = (MemTotal - MemAvailable) / MemTotal * 100
- * MemAvailable là lượng RAM còn dùng được (tính cả cache có thể giải phóng),
- * nên phản ánh đúng hơn MemFree. Trả -1 nếu không đọc được.
- */
-static int read_ram_percent(void)
-{
-    FILE *f = fopen("/proc/meminfo", "r");
-    if (f == NULL)
-        return -1;
-
-    long long total = -1, avail = -1, value;
-    char key[64];
-    /* Mỗi dòng dạng "MemTotal:       16318756 kB" */
-    while (fscanf(f, "%63s %lld %*[^\n]", key, &value) == 2) {
-        if (strcmp(key, "MemTotal:") == 0)
-            total = value;
-        else if (strcmp(key, "MemAvailable:") == 0)
-            avail = value;
-    }
-    fclose(f);
-
-    if (total <= 0 || avail < 0)
-        return -1;
-    return clamp_percent((total - avail) * 100 / total);
-}
-
 /* Gửi 1 heartbeat. Trả 0 nếu ok, -1 nếu gửi lỗi. */
 static int send_heartbeat(int fd, const char *hostname)
 {
-    int cpu = read_cpu_percent();
-    int ram = read_ram_percent();
+    static CpuSample prev = { 0, 0 };   /* Lần đọc /proc/stat trước (giữ giữa các lần gọi) */
+    int cpu = sysinfo_cpu_percent(PROC_STAT, &prev);
+    int ram = sysinfo_ram_percent(PROC_MEMINFO);
 
     /* Hệ thống không có /proc (vd macOS): dùng số ngẫu nhiên để vẫn demo được */
     if (cpu < 0)
