@@ -142,4 +142,4 @@ cd ~/IT4062 && git pull && make && sudo systemctl restart monitor-server monitor
 | `connect: Connection refused` | Server không chạy: `systemctl status monitor-server`, `journalctl -u monitor-server` |
 | `Khong tim thay dia chi ...` | Gõ sai tên DNS; thử dùng IP public |
 | Service không chạy, log báo không mở được file tài khoản | Sai đường dẫn `~/monitor-accounts.txt` hoặc sai `User=` trong file `.service` |
-| Agent EC2 báo CPU/RAM ngẫu nhiên | Không phải Linux hoặc không đọc được `/proc` (trên EC2 Ubuntu thì phải đọc được) |
+| Agent EC2 báo CPU/RAM luôn bằng 0 | Không đọc được `/proc` (trên EC2 Ubuntu thì phải đọc được) |

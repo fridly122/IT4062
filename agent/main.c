@@ -99,15 +99,15 @@ static void get_local_ip(int fd, char *out, int size)
 /* Gửi 1 heartbeat. Trả 0 nếu ok, -1 nếu gửi lỗi. */
 static int send_heartbeat(int fd, const char *hostname)
 {
-    static CpuSample prev = { 0, 0 };   /* Lần đọc /proc/stat trước (giữ giữa các lần gọi) */
-    int cpu = sysinfo_cpu_percent(PROC_STAT, &prev);
-    int ram = sysinfo_ram_percent(PROC_MEMINFO);
+    static CpuSample prev = { 0, 0 };   /* Lần đọc CPU trước (giữ giữa các lần gọi) */
+    int cpu = sysinfo_cpu(&prev);       /* Linux: /proc, macOS: API Mach */
+    int ram = sysinfo_ram();
 
-    /* Hệ thống không có /proc (vd macOS): dùng số ngẫu nhiên để vẫn demo được */
+    /* Hệ điều hành khác không đọc được: gửi 0 (giao thức bắt buộc có số) */
     if (cpu < 0)
-        cpu = rand() % 101;     /* 0..100 */
+        cpu = 0;
     if (ram < 0)
-        ram = rand() % 101;
+        ram = 0;
 
     char line[MAX_LINE];
     snprintf(line, sizeof(line), "%s %s cpu=%d ram=%d", CMD_HEARTBEAT, hostname, cpu, ram);
@@ -162,9 +162,6 @@ int main(int argc, char *argv[])
     sa.sa_handler = on_sigint;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
-
-    /* Số ngẫu nhiên chỉ dùng khi không đọc được /proc (xem send_heartbeat) */
-    srand((unsigned)(time(NULL) ^ getpid()));   /* Mỗi agent 1 dãy số ngẫu nhiên khác */
 
     char hostname[MAX_HOSTNAME];
     if (npos == 3) {

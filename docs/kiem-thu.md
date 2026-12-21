@@ -4,9 +4,9 @@
 
 | Lệnh | Nội dung | Thời gian | Kết quả |
 |------|----------|-----------|:-------:|
-| `make test` | 5 bộ unit test C, **185 test** | ~3 giây | 185/185 PASS |
+| `make test` | 5 bộ unit test C, **190 test** | ~3 giây | 190/190 PASS |
 | `make itest` | Kiểm thử tích hợp (55) + hệ thống (47) + giao diện web (37) | ~1,5 phút | 139/139 PASS |
-| `make coverage` | Đo độ phủ code bằng gcov | ~2 phút | Unit **96,9%**, tổng **95,3%** |
+| `make coverage` | Đo độ phủ code bằng gcov | ~2 phút | Unit **96,7%**, tổng **95,2%** |
 | `make loadtest` | Kiểm thử chịu tải, 5 kịch bản | ~30 giây | 13/13 PASS |
 
 ---
@@ -22,7 +22,7 @@ khác 0 nếu có test FAIL. Hàm dùng chung ở `tests/test_util.h` (`CHECK`, 
 | `tests/test_common.c` | `common/log.c`, `common/net.c`, lỗi của `stream.c` | 15 | Ghi log ra file tạm rồi đọc lại; `tcp_connect` bằng IP / `localhost` / port đóng / tên miền không tồn tại; buffer đầy, dòng đúng bằng `MAX_LINE` |
 | `tests/test_server.c` | `server/handler.c`, `jobs.c`, `agents.c`, `accounts.c` | 95 | Tự tạo mảng `clients[]` (không chạy `main.c`), mỗi client là 1 `socketpair`; gọi thẳng `handle_line()` rồi so khớp **từng byte** server gửi về. Đủ mọi mã lỗi 200–502, job: OUT/END sai, của agent khác, cắt 200 dòng, agent ngắt, admin thoát, timeout, bảng job đầy, bảng máy đầy |
 | `tests/test_web.c` | `web/http.c`, `web/upstream.c` | 29 | Gửi request HTTP qua `socketpair`: GET/POST, cookie, body chia nhiều lần, 9 kiểu request sai/quá dài/đóng giữa chừng; giải mã form (`+`, `%XX`, UTF-8); escape JSON; mã trạng thái; kết nối tới server (phản hồi nhiều dòng, mất kết nối giữa chừng, LOGIN đúng/sai qua 1 server giả chạy ở tiến trình con) |
-| `tests/test_agent.c` | `agent/jobs.c`, `agent/sysinfo.c` | 40 | `#include` thẳng file `.c` để test cả hàm `static`; file `/proc/stat`, `/proc/meminfo` **giả** (test được CPU/RAM trên macOS); `EXEC_TIMEOUT` đổi thành 1 giây cho nhanh |
+| `tests/test_agent.c` | `agent/jobs.c`, `agent/sysinfo.c` | 45 | `#include` thẳng file `.c` để test cả hàm `static`; file `/proc/stat`, `/proc/meminfo` **giả** (test được phần Linux trên macOS); phần tính % dùng chung với số cố định; đọc CPU/RAM thật của máy chạy test (Linux hoặc macOS); `EXEC_TIMEOUT` đổi thành 1 giây cho nhanh |
 
 **An toàn khi test `POWER --allow-power`:** test tạo thư mục tạm chứa chương trình `shutdown`, `ps`,
 `head` **giả** (script `exit 0` / `exit 1`) và đặt `PATH` chỉ gồm thư mục đó. Lệnh `shutdown`
@@ -72,16 +72,16 @@ Hai chi tiết kỹ thuật:
 | `server/agents.c` | 70 | 69 | 98,6% | 98,6% |
 | `server/handler.c` | 271 | 268 | 98,9% | 98,9% |
 | `server/jobs.c` | 90 | 87 | 96,7% | 96,7% |
-| `agent/jobs.c` | 241 | 225 | 93,4% | 93,4% |
-| `agent/sysinfo.c` | 36 | 36 | 100,0% | 100,0% |
+| `agent/jobs.c` | 244 | 228 | 93,4% | 93,4% |
+| `agent/sysinfo.c` | 69 | 66 | 95,7% | 95,7% |
 | `web/http.c` | 188 | 181 | 95,7% | 96,3% |
 | `web/upstream.c` | 49 | 48 | 95,9% | 98,0% |
-| **Các module (unit test)** | **1119** | **1084** | **96,9%** | |
+| **Các module (unit test)** | **1155** | **1117** | **96,7%** | |
 | `server/main.c` | 164 | 152 | — | 92,7% |
-| `agent/main.c` | 165 | 149 | — | 90,3% |
+| `agent/main.c` | 164 | 146 | — | 89,0% |
 | `admin/main.c` | 249 | 235 | — | 94,4% |
 | `web/main.c` | 345 | 325 | — | 94,2% |
-| **Toàn bộ project** | **2042** | **1947** | | **95,3%** |
+| **Toàn bộ project** | **2077** | **1977** | | **95,2%** |
 
 - "Unit test" tính trên các module, **không gồm 4 file `main.c`**: đó là vòng lặp chính và menu
   tương tác, được kiểm thử bằng kiểm thử hệ thống.

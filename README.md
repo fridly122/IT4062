@@ -51,7 +51,7 @@ Hệ thống gồm 4 chương trình viết bằng C, giao tiếp với nhau qua
 │   └── accounts.c  # Đọc tài khoản admin từ file
 ├── agent/      # Mã nguồn agent
 │   ├── main.c      # Đăng ký, heartbeat, nhận JOB
-│   ├── sysinfo.c   # Đọc % CPU, % RAM từ /proc (Linux)
+│   ├── sysinfo.c   # Đọc % CPU, % RAM thật: /proc (Linux), API Mach (macOS)
 │   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC (fork + pipe, timeout 5s)
 ├── admin/      # Mã nguồn admin
 │   └── main.c
@@ -76,7 +76,7 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 ```bash
 make            # build cả 4 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin, make web)
-make test       # 5 bộ unit test C (185 test, ~3 giây)
+make test       # 5 bộ unit test C (190 test, ~3 giây)
 make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin, web thật (cần python3, ~1,5 phút)
 make coverage   # đo độ phủ code bằng gcov, yêu cầu >= 90% (~1,5 phút)
 make loadtest   # kiểm thử chịu tải server (~30 giây)
@@ -101,8 +101,9 @@ make clean      # xoá thư mục bin/ và build/
   `<username> <password>`, dòng bắt đầu bằng `#` là chú thích. Không đọc được file thì
   server báo lỗi và không chạy. Vì đường dẫn mặc định tính từ thư mục đang chạy lệnh,
   hãy chạy server từ thư mục gốc của project.
-- `agent`: trên Linux gửi % CPU và % RAM thật (đọc `/proc/stat`, `/proc/meminfo`);
-  trên macOS không có `/proc` nên dùng số ngẫu nhiên để demo.
+- `agent`: gửi % CPU và % RAM **thật** của máy. Linux: đọc `/proc/stat`, `/proc/meminfo`.
+  macOS (không có `/proc`): hỏi kernel qua API Mach (`host_statistics`); % RAM tính như
+  "Memory Used" của Activity Monitor. Nhiều agent chạy trên cùng 1 máy sẽ báo cùng 1 số.
 - `agent` — quyền điều khiển (mặc định an toàn):
   - `--allow-exec`: cho admin chạy lệnh (`EXEC`). Không có cờ → trả `307 FORBIDDEN`.
     Lệnh chạy bằng `/bin/sh -c`, tối đa 5 giây (quá thì bị kill), tối đa 200 dòng output.
@@ -130,9 +131,9 @@ Chi tiết và kết quả đo: [docs/kiem-thu.md](docs/kiem-thu.md).
 
 | Lệnh | Kết quả (macOS, M1) |
 |------|---------------------|
-| `make test` | 185/185 PASS |
+| `make test` | 190/190 PASS |
 | `make itest` | 139/139 PASS |
-| `make coverage` | Unit test 96,9% (các module) · Tổng 95,3% (toàn bộ code) |
+| `make coverage` | Unit test 96,7% (các module) · Tổng 95,2% (toàn bộ code) |
 | `make loadtest` | 13/13 PASS: 64 kết nối cùng lúc, ~16.000 lệnh admin/giây, p99 < 0,5 ms, không rò rỉ RAM |
 
 ## Kiểm thử thủ công

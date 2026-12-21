@@ -106,6 +106,23 @@ static void test_sysinfo(void)
     write_file(p, "MemTotal:       1000 kB\nMemFree:  100 kB\n", 0);
     CHECK("ram: thieu MemAvailable -> -1", sysinfo_ram_percent(p) == -1);
     CHECK("ram: khong co file -> -1", sysinfo_ram_percent("/khong/co/meminfo") == -1);
+
+    /* Phần tính toán dùng chung cho Linux và macOS */
+    CpuSample t = { 0, 0 };
+    CHECK("cpu_from_ticks: lan dau 1000 tick, 250 ranh -> 75%", cpu_from_ticks(1000, 250, &t) == 75);
+    CHECK("cpu_from_ticks: them 200 tick, 150 ranh -> 25%", cpu_from_ticks(1200, 400, &t) == 25);
+    CHECK("ram_from_bytes: 6 GB / 8 GB -> 75%, total 0 -> -1, vuot -> 100",
+          ram_from_bytes(6LL << 30, 8LL << 30) == 75 && ram_from_bytes(1, 0) == -1 &&
+          ram_from_bytes(9, 8) == 100);
+
+    /* Đọc số thật của máy đang chạy test (Linux: /proc, macOS: API Mach) */
+    CpuSample real = { 0, 0 };
+    int c1 = sysinfo_cpu(&real);
+    usleep(200 * 1000);
+    int c2 = sysinfo_cpu(&real);
+    int r = sysinfo_ram();
+    CHECK("sysinfo_cpu: so that cua may, 0..100 (2 lan doc)", c1 >= 0 && c1 <= 100 && c2 >= 0 && c2 <= 100);
+    CHECK("sysinfo_ram: so that cua may, 1..100", r >= 1 && r <= 100);
     unlink(p);
 
     CHECK("clamp_percent: am -> 0, qua 100 -> 100", clamp_percent(-5) == 0 &&
