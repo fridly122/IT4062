@@ -25,6 +25,10 @@
 #define JOB_TIMEOUT         10      /* Server chờ kết quả 1 job tối đa 10 giây */
 #define EXEC_TIMEOUT        5       /* Agent chạy lệnh EXEC/PS tối đa 5 giây */
 #define KILL_WAIT_MS        2000    /* KILL: chờ tiến trình tự thoát sau SIGTERM, quá thì SIGKILL */
+
+#define MAX_FILENAME        64      /* PUT: tên file tối đa 63 ký tự + '\0' */
+#define MAX_FILE_SIZE       (10 * 1024 * 1024)  /* PUT: file tối đa 10 MB */
+#define FILE_CHUNK          600     /* PUT: mỗi dòng DATA chở 600 byte = 800 ký tự Base64 */
 #define MAX_JOB_LINES       200     /* Số dòng output tối đa của 1 job */
 
 #define LINE_END            "\r\n"  /* Ký tự kết thúc mỗi dòng */
@@ -47,6 +51,9 @@
 #define CMD_POWER           "POWER"         /* POWER <hostname> shutdown|reboot */
 #define CMD_EXEC            "EXEC"          /* EXEC <hostname> <câu lệnh...> */
 #define CMD_KILL            "KILL"          /* KILL <hostname> <pid> */
+#define CMD_PUT             "PUT"           /* PUT <hostname> <tên_file> <số_byte> */
+#define CMD_DATA            "DATA"          /* DATA <base64> (sau 140 READY) */
+#define CMD_EOF             "EOF"           /* EOF <crc32: 8 chữ số hex> (hết file) */
 
 /* Cả hai */
 #define CMD_QUIT            "QUIT"          /* QUIT */
@@ -61,6 +68,8 @@
 #define JOB_POWER           CMD_POWER       /* JOB <id> POWER shutdown|reboot */
 #define JOB_EXEC            CMD_EXEC        /* JOB <id> EXEC <câu lệnh...> */
 #define JOB_KILL            CMD_KILL        /* JOB <id> KILL <pid> */
+#define JOB_PUT             CMD_PUT         /* JOB <id> PUT <tên_file> <số_byte>,
+                                               rồi server gửi DATA <id> <base64>... và EOF <id> <crc32> */
 
 #define POWER_SHUTDOWN      "shutdown"
 #define POWER_REBOOT        "reboot"
@@ -81,6 +90,7 @@
 #define RES_LOGIN_OK            110     /* LOGIN_OK <username> */
 #define RES_LIST                120     /* LIST <n> + n dòng (máy, hoặc cảnh báo của ALERTS) */
 #define RES_RESULT              130     /* RESULT <n> + n dòng output của job */
+#define RES_READY               140     /* READY - PUT: server sẵn sàng nhận DATA */
 
 /* 2xx - Lỗi cú pháp / lệnh không tồn tại */
 #define RES_UNKNOWN_CMD         200     /* UNKNOWN_CMD */

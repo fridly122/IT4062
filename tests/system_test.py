@@ -16,6 +16,7 @@ bin/server, bin/agent, bin/admin và kiểm tra hành vi của chúng như ngư�
 Chỉ dùng thư viện chuẩn Python 3. In PASS/FAIL, trả mã 1 nếu có FAIL.
 """
 
+import base64
 import os
 import shutil
 import socket
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from integration_test import BIN, Conn, FakeAgent, free_port, stop  # noqa: E402
@@ -288,6 +290,8 @@ class AutoAgent(threading.Thread):
     def __init__(self, port, hostname, cpu=12, beats=1):
         super().__init__(daemon=True)
         self.a = FakeAgent(port, hostname)
+        self.files = {}                                  # PUT: tên -> nội dung đã nhận
+        self.put = None                                  # PUT đang nhận: [id, tên, size, bytes]
         for _ in range(beats):                           # >= 2 lần vượt ngưỡng -> cảnh báo
             self.a.heartbeat(cpu, 34, mem=(5570, 16384))     # 5,4 / 16,0 GB
         self.start()
@@ -297,11 +301,27 @@ class AutoAgent(threading.Thread):
             line = self.a.recv(timeout=60)
             if line is None or line == "(timeout)":
                 return
+            if self.put and line.startswith(("DATA ", "EOF ")):
+                kind, jid, val = line.split(" ")
+                if kind == "DATA":
+                    self.put[3] += base64.b64decode(val)
+                    continue
+                jid, name, size, data = self.put
+                self.put = None
+                if len(data) == size and int(val, 16) == zlib.crc32(data) and not name.startswith("loi"):
+                    self.files[name] = data
+                    self.a.reply(jid, ["da luu received/%s (%d bytes)" % (name, size)])
+                else:
+                    self.a.reply(jid, [], "201 BAD_SYNTAX")
+                continue
             if not line.startswith("JOB "):
                 continue
             _, jid, rest = line.split(" ", 2)
             typ, _, arg = rest.partition(" ")
-            if typ == "NOTIFY":
+            if typ == "PUT":
+                name, size = arg.split(" ")
+                self.put = [jid, name, int(size), b""]
+            elif typ == "NOTIFY":
                 self.a.reply(jid, ["da hien thong bao: " + arg])
             elif typ == "PS":
                 self.a.reply(jid, ["  PID %CPU COMMAND", "    1  0.1 init"])
@@ -441,11 +461,51 @@ def test_admin_menu(tmp):
         check("admin: muc 9 -> lich su canh bao (VUOT NGUONG, gia tri, nguong)",
               "VUOT NGUONG" in out and "95% (nguong 90%)" in out and "pc03" in out, out[-600:])
 
+        # --- Phiên 2c: gửi file (menu 10) ---
+        fdir = tempfile.mkdtemp(prefix="put-")
+        small = os.path.join(fdir, "de-bai.txt")
+        with open(small, "wb") as f:
+            f.write("Đề thi cuối kỳ\n".encode() * 200)        # 4400 byte, có UTF-8
+        bin3 = os.path.join(fdir, "anh.bin")
+        with open(bin3, "wb") as f:
+            f.write(os.urandom(3000))
+        big = os.path.join(fdir, "lon.bin")
+        with open(big, "wb") as f:
+            f.truncate(10 * 1024 * 1024 + 1)                   # 10 MB + 1 byte
+        put_agent = AutoAgent(port, "pc04")
+        time.sleep(0.3)
+        code, out = admin_session(port, [
+            "10", "pc04", small, "",                           # Chưa đăng nhập -> 300
+            "1", "admin", "123456",
+            "10", "pc04", small, "",                           # Tên mặc định = tên file
+            "10", "pc04", bin3, "hinh-1.bin",                  # Đổi tên lưu
+            "10", "pc04", bin3, "loi.bin",                     # Agent báo lỗi -> 201
+            "10", "pc04", os.path.join(fdir, "khong-co"),      # File không tồn tại
+            "10", "pc04", fdir,                                # Là thư mục
+            "10", "pc04", big,                                 # Quá 10 MB
+            "10", "pc04", small, "../ra-ngoai.txt",            # Tên có '/'
+            "10", "pc02", small, "",                           # Máy offline
+            "0",
+        ])
+        shutil.rmtree(fdir, ignore_errors=True)
+        check("admin: muc 10 gui file -> may nhan dung noi dung, ten mac dinh / doi ten",
+              put_agent.files.get("de-bai.txt") == "Đề thi cuối kỳ\n".encode() * 200 and
+              len(put_agent.files.get("hinh-1.bin", b"")) == 3000 and
+              "da luu received/de-bai.txt (4400 bytes)" in out, out[-1200:])
+        check("admin: gui file hien tien do (%) va crc32",
+              "... 40% (1200/3000 bytes)" in out and "Da gui 3000 bytes (crc32 " in out, out[-1200:])
+        check("admin: gui file: chua dang nhap, khong mo duoc, qua lon, ten sai, offline, agent loi",
+              out.count("Ban can dang nhap truoc") == 1 and out.count("Khong mo duoc file") == 2 and
+              "File qua lon" in out and "Ten file chi gom chu, so" in out and
+              "May dang offline" in out and "Sai cu phap" in out and
+              "loi.bin" not in put_agent.files and code == 0, out[-1500:])
+
         # --- Phiên 3: hết input giữa chừng ở từng bước nhập ---
         ok = True
         for lines in (["1", "admin"], ["3"], ["3", "pc01"], ["5", "pc01"], ["5", "pc01", "1"],
                       ["1", "admin", "123456", "6", "pc01", "ls"], ["8", "pc01"],
-                      ["8", "pc01", "1234"]):
+                      ["8", "pc01", "1234"], ["10"], ["10", "pc01"],
+                      ["10", "pc01", os.path.abspath(__file__)]):
             code, out = admin_session(port, lines)
             ok = ok and code == 0 and "<- 101 BYE" in out
         check("admin: het input o moi buoc nhap -> van thoat gon", ok)

@@ -9,6 +9,7 @@
  *     --allow-exec   cho phép admin chạy lệnh (EXEC); mặc định từ chối (307)
  *     --allow-power  tắt/khởi động lại máy thật; mặc định chỉ giả lập
  *     --no-popup     NOTIFY chỉ in ra terminal, không hiện popup
+ *     --recv-dir D   thư mục lưu file admin gửi xuống (PUT), mặc định ./received
  *     --key-file F   file khoá agent (phải giống file của server), mặc định agent.key
  *                    nếu có. Khoá được gửi trong HELLO để server xác thực agent.
  *
@@ -16,6 +17,7 @@
  *   1. Kết nối server, gửi "HELLO AGENT <hostname> <ip> [<khoá>]", chờ "100 OK".
  *   2. Cứ HEARTBEAT_INTERVAL giây gửi "HEARTBEAT <hostname> cpu=<n> ram=<n>".
  *   3. Nhận "JOB ..." từ server -> thực hiện (agent/jobs.c), trả OUT/END.
+ *      "DATA ..."/"EOF ..." là dữ liệu của file đang nhận (JOB PUT).
  *   4. Server đóng kết nối -> in thông báo và thoát. Ctrl+C -> gửi QUIT rồi thoát.
  */
 
@@ -49,7 +51,7 @@ static void on_sigint(int sig)
 static void print_usage(const char *prog)
 {
     fprintf(stderr, "Usage: %s [--allow-exec] [--allow-power] [--no-popup] [--key-file F] "
-                    "<server> <port> [hostname]\n", prog);
+                    "[--recv-dir D] <server> <port> [hostname]\n", prog);
     fprintf(stderr, "Vi du: %s 127.0.0.1 %d\n", prog, DEFAULT_PORT);
     fprintf(stderr, "       %s --allow-exec monitor.example.com %d lab1-pc01\n",
             prog, DEFAULT_PORT);
@@ -126,13 +128,15 @@ static int send_heartbeat(int fd, const char *hostname)
 int main(int argc, char *argv[])
 {
     /* Tách các cờ "--..." ra khỏi tham số vị trí (server, port, hostname) */
-    AgentOptions opt = { 0, 0, 1 };
+    AgentOptions opt = { 0, 0, 1, NULL };
     const char *pos[3];
     int npos = 0;
     const char *key_file = NULL;        /* NULL = dùng agent.key nếu có */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--key-file") == 0 && i + 1 < argc)
             key_file = argv[++i];
+        else if (strcmp(argv[i], "--recv-dir") == 0 && i + 1 < argc)
+            opt.recv_dir = argv[++i];
         else if (strcmp(argv[i], "--allow-exec") == 0)
             opt.allow_exec = 1;
         else if (strcmp(argv[i], "--allow-power") == 0)
@@ -279,17 +283,26 @@ int main(int argc, char *argv[])
             while ((n = conn_get_line(&conn, line, sizeof(line))) != STREAM_NO_LINE) {
                 if (n < 0)
                     continue;
+                int r = 0, handled = 1;
                 if (strncmp(line, CMD_JOB, strlen(CMD_JOB)) == 0 &&
-                    (line[strlen(CMD_JOB)] == ' ' || line[strlen(CMD_JOB)] == '\0')) {
-                    if (handle_job(fd, line, &opt) < 0) {
-                        printf("[agent] mat ket noi toi server, thoat.\n");
-                        close(fd);
-                        return 1;
-                    }
-                } else
+                    (line[strlen(CMD_JOB)] == ' ' || line[strlen(CMD_JOB)] == '\0'))
+                    r = handle_job(fd, line, &opt);
+                else if (strncmp(line, CMD_DATA " ", strlen(CMD_DATA) + 1) == 0 ||
+                         strncmp(line, CMD_EOF " ", strlen(CMD_EOF) + 1) == 0)
+                    r = handle_transfer(fd, line);      /* Dữ liệu file (PUT), không in */
+                else
+                    handled = 0;
+                if (r < 0) {
+                    printf("[agent] mat ket noi toi server, thoat.\n");
+                    close(fd);
+                    return 1;
+                }
+                if (!handled)
                     printf("[agent] <- %s\n", line);
             }
         }
+
+        transfer_check_timeout();      /* File nhận dở quá lâu không có dữ liệu -> bỏ */
 
         if (time(NULL) >= next_hb) {
             if (send_heartbeat(fd, hostname) < 0) {

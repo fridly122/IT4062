@@ -1,5 +1,6 @@
 /*
- * tests/test_common.c - Unit test cho common/: log.c, net.c, keyfile.c và các trường hợp lỗi của stream.c
+ * tests/test_common.c - Unit test cho common/: log.c, net.c, keyfile.c, codec.c và các trường hợp
+ * lỗi của stream.c
  * (các trường hợp chính của stream.c nằm ở tests/test_stream.c)
  *
  * Chạy: make test
@@ -14,6 +15,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "codec.h"
 #include "keyfile.h"
 #include "log.h"
 #include "net.h"
@@ -191,6 +193,55 @@ static void test_keyfile(void)
     CHECK("key_equal: chuoi rong", key_equal("", "") && !key_equal("", "a"));
 }
 
+/* ==================== codec.c ==================== */
+
+static void test_codec(void)
+{
+    /* Ví dụ chuẩn trong RFC 4648 */
+    const char *plain[] = { "f", "fo", "foo", "foob", "fooba", "foobar" };
+    const char *enc[]   = { "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy" };
+    int ok = 1;
+    for (int i = 0; i < 6; i++) {
+        char out[16];
+        unsigned char back[16];
+        int n = b64_encode((const unsigned char *)plain[i], (int)strlen(plain[i]), out);
+        int m = b64_decode(enc[i], back);
+        ok = ok && n == (int)strlen(enc[i]) && strcmp(out, enc[i]) == 0 &&
+             m == (int)strlen(plain[i]) && memcmp(back, plain[i], m) == 0 &&
+             b64_decoded_len(enc[i]) == m;
+    }
+    CHECK("base64: 6 vi du RFC 4648 (ma hoa + giai ma, co '=' dem)", ok);
+
+    unsigned char all[256], back[256];
+    char text[B64_LEN(256) + 1];
+    for (int i = 0; i < 256; i++)
+        all[i] = (unsigned char)i;
+    b64_encode(all, 256, text);
+    CHECK("base64: du 256 gia tri byte (nhi phan) di ve nguyen ven",
+          (int)strlen(text) == B64_LEN(256) && b64_decode(text, back) == 256 &&
+          memcmp(all, back, 256) == 0 && strchr(text, ' ') == NULL);
+
+    const char *bad[] = { "", "abc", "ab=c", "a=bc", "Zg=a", "Zm9v!A==", "Zm 9", "====" };
+    ok = 1;
+    for (int i = 0; i < 8; i++)
+        ok = ok && b64_decoded_len(bad[i]) == -1 && b64_decode(bad[i], back) == -1;
+    CHECK("base64: chuoi sai (rong, khong chia het 4, '=' sai cho, ky tu la) -> -1", ok);
+
+    CHECK("crc32: \"123456789\" = cbf43926 (gia tri kiem tra chuan)",
+          crc32_update(0, (const unsigned char *)"123456789", 9) == 0xCBF43926u);
+    uint32_t c = crc32_update(0, (const unsigned char *)"12345", 5);
+    CHECK("crc32: tinh tung phan = tinh 1 lan",
+          crc32_update(c, (const unsigned char *)"6789", 4) == 0xCBF43926u &&
+          crc32_update(0, NULL, 0) == 0);
+
+    CHECK("valid_filename: ten hop le", valid_filename("bai-tap_01.zip") && valid_filename("a"));
+    CHECK("valid_filename: '/', '..', bat dau '.', dau cach, rong, 64 ky tu -> sai",
+          !valid_filename("../etc/passwd") && !valid_filename("a/b") && !valid_filename("..") &&
+          !valid_filename(".bashrc") && !valid_filename("a b") && !valid_filename("") &&
+          !valid_filename("1234567890123456789012345678901234567890123456789012345678901234") &&
+          valid_filename("123456789012345678901234567890123456789012345678901234567890123"));
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -200,6 +251,7 @@ int main(void)
     test_net();
     test_stream_errors();
     test_keyfile();
+    test_codec();
 
     return test_summary("test_common");
 }

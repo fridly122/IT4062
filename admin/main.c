@@ -13,6 +13,7 @@
  *   7. Đăng xuất              -> LOGOUT
  *   8. Kết thúc tiến trình    -> KILL <hostname> <pid>
  *   9. Xem cảnh báo           -> ALERTS
+ *  10. Gửi file xuống máy     -> PUT <hostname> <tên> <số_byte>, DATA <base64>..., EOF <crc32>
  *   0. Thoát                  -> QUIT
  *
  * Lệnh 3-6, 8 là "job": server chuyển xuống agent, chờ agent làm xong rồi mới trả
@@ -26,7 +27,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
+#include "codec.h"
 #include "net.h"
 #include "protocol.h"
 #include "stream.h"
@@ -323,6 +326,8 @@ static void print_job_error(int code, const char *resp)
     }
 }
 
+static void print_result(Conn *c, int code, const char *resp, int multi);
+
 /* Gửi 1 lệnh điều khiển, chờ kết quả và in ra.
  * Thành công: "130 RESULT <n>" rồi n dòng output.
  * multi = 1: kết quả của NOTIFY nhiều máy, mỗi dòng "<hostname> <mã> <TÊN_MÃ>". */
@@ -336,6 +341,12 @@ static void run_job_ex(Conn *c, const char *cmd, int multi)
     printf("Dang cho may tra loi (toi da %d giay)...\n", JOB_TIMEOUT);
     char resp[MAX_LINE];
     int code = request(c, cmd, resp, sizeof(resp));
+    print_result(c, code, resp, multi);
+}
+
+/* In kết quả 1 job từ dòng phản hồi đầu resp (mã code); RESULT thì đọc tiếp n dòng */
+static void print_result(Conn *c, int code, const char *resp, int multi)
+{
     if (code != RES_RESULT) {
         print_job_error(code, resp);
         return;
@@ -499,6 +510,96 @@ static void do_alerts(Conn *c)
     }
 }
 
+/* Gửi 1 dòng; mất kết nối thì báo và thoát chương trình */
+static void send_or_exit(Conn *c, const char *line)
+{
+    if (send_line(c->fd, line) < 0) {
+        printf("[admin] mat ket noi toi server, thoat.\n");
+        close(c->fd);
+        exit(1);
+    }
+}
+
+/* 10. Gửi 1 file trên máy admin xuống máy trạm (agent lưu vào thư mục received/) */
+static void do_put(Conn *c)
+{
+    char host[MAX_HOSTNAME], path[MAX_LINE], name[MAX_LINE];
+    if (choose_agent(host, sizeof(host)) < 0 ||
+        read_input("Duong dan file tren may nay: ", path, sizeof(path)) < 0)
+        return;
+
+    FILE *f = fopen(path, "rb");
+    struct stat st;
+    if (f == NULL || fstat(fileno(f), &st) < 0 || !S_ISREG(st.st_mode)) {
+        printf("=> Khong mo duoc file: %s\n", path);
+        if (f)
+            fclose(f);
+        return;
+    }
+    if (st.st_size > MAX_FILE_SIZE) {
+        printf("=> File qua lon (%lld bytes), toi da %d bytes.\n", (long long)st.st_size, MAX_FILE_SIZE);
+        fclose(f);
+        return;
+    }
+
+    /* Tên lưu trên máy trạm: mặc định là tên file (bỏ đường dẫn) */
+    const char *base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    char prompt[MAX_LINE + 64];
+    snprintf(prompt, sizeof(prompt), "Ten file luu tren may tram [%.900s]: ", base);
+    if (read_input(prompt, name, sizeof(name)) < 0) {
+        fclose(f);
+        return;
+    }
+    if (name[0] == '\0')
+        snprintf(name, sizeof(name), "%s", base);
+    if (!valid_filename(name)) {
+        printf("=> Ten file chi gom chu, so, '.', '-', '_' (1-%d ky tu, khong bat dau bang '.').\n",
+               MAX_FILENAME - 1);
+        fclose(f);
+        return;
+    }
+
+    long size = (long)st.st_size;
+    char line[MAX_LINE], resp[MAX_LINE];
+    snprintf(line, sizeof(line), "%s %s %s %ld", CMD_PUT, host, name, size);
+    int code = request(c, line, resp, sizeof(resp));
+    if (code != RES_READY) {
+        print_job_error(code, resp);
+        fclose(f);
+        return;
+    }
+
+    /* Gửi nội dung: mỗi dòng "DATA <base64>" chở FILE_CHUNK byte, tính CRC-32 trên đường đi */
+    unsigned char buf[FILE_CHUNK];
+    char data[sizeof(CMD_DATA) + B64_LEN(FILE_CHUNK) + 2];
+    uint32_t crc = 0;
+    long sent = 0;
+    size_t n;
+    int next_pct = 25;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        int k = snprintf(data, sizeof(data), "%s ", CMD_DATA);
+        b64_encode(buf, (int)n, data + k);
+        send_or_exit(c, data);
+        crc = crc32_update(crc, buf, n);
+        sent += (long)n;
+        if (size > 0 && sent * 100 / size >= next_pct && sent < size) {
+            printf("  ... %ld%% (%ld/%ld bytes)\n", sent * 100 / size, sent, size);
+            next_pct = (int)(sent * 100 / size) / 25 * 25 + 25;
+        }
+    }
+    fclose(f);
+    snprintf(line, sizeof(line), "%s %08x", CMD_EOF, (unsigned)crc);
+    send_or_exit(c, line);
+    printf("Da gui %ld bytes (crc32 %08x), cho may tram kiem tra...\n", sent, (unsigned)crc);
+
+    if (recv_line(c, resp, sizeof(resp)) < 0) {
+        printf("[admin] mat ket noi toi server, thoat.\n");
+        close(c->fd);
+        exit(1);
+    }
+    print_result(c, atoi(resp), resp, 0);
+}
+
 /* 7. Đăng xuất */
 static void do_logout(Conn *c)
 {
@@ -550,6 +651,7 @@ int main(int argc, char *argv[])
         printf("7. Dang xuat\n");
         printf("8. Ket thuc tien trinh\n");
         printf("9. Xem canh bao (CPU/RAM vuot nguong)\n");
+        printf("10. Gui file xuong may\n");
         printf("0. Thoat\n");
         if (read_input("Chon: ", choice, sizeof(choice)) < 0)
             break;                      /* Ctrl+D: coi như chọn Thoát */
@@ -572,6 +674,8 @@ int main(int argc, char *argv[])
             do_kill(&conn);
         else if (strcmp(choice, "9") == 0)
             do_alerts(&conn);
+        else if (strcmp(choice, "10") == 0)
+            do_put(&conn);
         else if (strcmp(choice, "0") == 0)
             break;
         else

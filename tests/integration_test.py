@@ -16,6 +16,7 @@ real01 có --allow-exec, real02 mặc định, để kiểm tra agent thực hi�
 Chỉ dùng thư viện chuẩn của Python 3. In PASS/FAIL từng trường hợp, trả mã 1 nếu có FAIL.
 """
 
+import base64
 import os
 import shutil
 import signal
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Thư mục chứa file chạy; "make coverage" đổi sang build/coverage/bin
@@ -165,11 +167,13 @@ def main():
         # real01 dùng "localhost" (tên, không phải IP) để kiểm tra getaddrinfo.
         agent_bin = os.path.join(BIN, "agent")
         for args in (["--allow-exec", "--no-popup", "localhost", str(port), "real01"],
-                     ["--no-popup", "127.0.0.1", str(port), "real02"]):
+                     ["--no-popup", "--recv-dir", os.path.join(tmp, "nhan"), "127.0.0.1",
+                      str(port), "real02"]):
             real_agents.append(subprocess.Popen([agent_bin] + args, stdout=subprocess.DEVNULL,
                                                 stderr=subprocess.STDOUT))
         wait_agents(port, ["real01", "real02"])
         run_real_agent_tests(port)
+        run_put_tests(port, os.path.join(tmp, "nhan"))
 
         check("server van chay sau toan bo test", server.poll() is None, "server da thoat")
     finally:
@@ -278,6 +282,57 @@ def run_real_agent_tests(port):
     row = [l for l in lines if l.startswith("real01 ")]
     check("agent that: van online sau job chay lau",
           bool(row) and row[0].split(" ")[1] == "online", repr(row))
+    a.close()
+
+
+def put_file(a, host, name, data, chunk=600, crc=None):
+    """Gửi file qua PUT/DATA/EOF như admin, trả (dòng 140, dòng đầu kết quả, output)."""
+    ready = a.req("PUT %s %s %d" % (host, name, len(data)))
+    if ready != "140 READY":
+        return ready, None, []
+    for i in range(0, len(data), chunk):
+        a.send("DATA " + base64.b64encode(data[i:i + chunk]).decode())
+    a.send("EOF %08x" % (zlib.crc32(data) if crc is None else crc))
+    head, out = a.recv_multi(10)
+    return ready, head, out
+
+
+def run_put_tests(port, recv_dir):
+    a = admin(port)
+    data = os.urandom(300000)                   # ~300 KB nhị phân ngẫu nhiên, 500 dòng DATA
+    ready, head, out = put_file(a, "real02", "de-thi.bin", data)
+    path = os.path.join(recv_dir, "de-thi.bin")
+    check("agent that: PUT 300 KB -> 140 READY, 130 RESULT 'da luu ...'",
+          ready == "140 READY" and head == "130 RESULT 1" and out[0].startswith("da luu ") and
+          "(300000 bytes, crc32 %08x)" % zlib.crc32(data) in out[0], repr((ready, head, out)))
+    check("agent that: file nhan duoc giong het file gui (tu tao thu muc --recv-dir)",
+          os.path.exists(path) and open(path, "rb").read() == data)
+
+    ready, head, out = put_file(a, "real02", "rong.txt", b"")
+    check("agent that: PUT file 0 byte", head == "130 RESULT 1" and
+          os.path.getsize(os.path.join(recv_dir, "rong.txt")) == 0, repr((head, out)))
+
+    ready, head, out = put_file(a, "real02", "hong.txt", b"noi dung", crc=0xdeadbeef)
+    check("agent that: CRC sai -> 201, khong luu file, khong de lai file tam",
+          head == "201 BAD_SYNTAX" and not os.path.exists(os.path.join(recv_dir, "hong.txt")) and
+          [f for f in os.listdir(recv_dir) if f.endswith(".part")] == [], repr((head, os.listdir(recv_dir))))
+
+    # Ghi đè file đã có
+    ready, head, out = put_file(a, "real02", "de-thi.bin", b"ban moi\n")
+    check("agent that: PUT trung ten -> ghi de", head == "130 RESULT 1" and
+          open(path, "rb").read() == b"ban moi\n", repr((head, out)))
+
+    check("PUT ten file co '/' -> 201", a.req("PUT real02 ../../x 1") == "201 BAD_SYNTAX")
+    check("PUT qua 10 MB -> 201", a.req("PUT real02 big.bin 10485761") == "201 BAD_SYNTAX")
+
+    # Admin ngắt giữa chừng: agent bỏ file dở khi hết hạn, server vẫn chạy bình thường
+    b = admin(port)
+    b.req("PUT real02 do-dang.bin 1000")
+    b.send("DATA " + base64.b64encode(b"x" * 300).decode())
+    b.close()
+    time.sleep(0.3)
+    check("admin ngat khi dang PUT -> may van nhan lenh khac binh thuong",
+          job(a, "NOTIFY real02 tiep tuc")[0] == "130 RESULT 1")
     a.close()
 
 

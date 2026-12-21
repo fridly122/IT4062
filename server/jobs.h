@@ -28,7 +28,7 @@ typedef struct {
     int    id;                      /* Mã job (job_id) gửi trong JOB/OUT/END */
     int    admin_slot;              /* Vị trí admin trong mảng clients[] */
     int    agent_slot;              /* Vị trí agent trong mảng clients[] */
-    char   type[16];                /* NOTIFY / PS / POWER / EXEC */
+    char   type[16];                /* NOTIFY / PS / POWER / EXEC / KILL / PUT */
     char   hostname[MAX_HOSTNAME];  /* Máy nhận lệnh (để ghi log) */
     time_t deadline;                /* Quá thời điểm này -> 502 AGENT_TIMEOUT */
     char **lines;                   /* Các dòng output đã nhận (cấp phát động) */
@@ -36,6 +36,10 @@ typedef struct {
     int    truncated;               /* 1 = có dòng bị bỏ vì quá MAX_JOB_LINES */
     int    group;                   /* 0 = job đơn; > 0 = thuộc nhóm (NOTIFY nhiều máy) */
     int    group_pos;               /* Vị trí dòng kết quả của máy này trong nhóm */
+    /* Chỉ dùng cho PUT (truyền file) */
+    long   file_size;               /* Số byte admin khai báo */
+    long   file_received;           /* Số byte đã chuyển xuống agent */
+    int    file_eof;                /* 1 = đã nhận EOF, đang chờ agent kiểm tra + END */
 } Job;
 
 /* Tạo job mới. Trả NULL nếu hết chỗ hoặc hết bộ nhớ. */

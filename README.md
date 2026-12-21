@@ -93,8 +93,10 @@ make clean      # xoá thư mục bin/ và build/
 ## Chạy
 
 ```bash
-./bin/server [--agent-key FILE] <port> [accounts_file]  # vd: ./bin/server 5500
-./bin/agent  [--allow-exec] [--allow-power] [--no-popup] [--key-file FILE] <server> <port> [hostname]
+./bin/server [--agent-key FILE] [--cpu-alert N] [--ram-alert N] <port> [accounts_file]
+                                     # vd: ./bin/server 5500
+./bin/agent  [--allow-exec] [--allow-power] [--no-popup] [--key-file FILE] [--recv-dir DIR]
+             <server> <port> [hostname]
                                      # vd: ./bin/agent 127.0.0.1 5500
 ./bin/admin  <server> <port>         # vd: ./bin/admin 127.0.0.1 5500
 ./bin/web    <server> <port> [http_port]  # vd: ./bin/web 127.0.0.1 5500 -> http://localhost:8080
@@ -115,10 +117,10 @@ make clean      # xoá thư mục bin/ và build/
   Server và agent tự đọc `agent.key` trong thư mục đang chạy (hoặc chỉ định bằng
   `--agent-key` / `--key-file`). Agent sai/thiếu khoá bị từ chối (`301`) và server ghi log.
   Không có `agent.key` thì server **không** kiểm tra khoá (chỉ để thử, server in cảnh báo).
+  File `agent.key` nằm trong `.gitignore`, không bao giờ commit.
 - **Cảnh báo vượt ngưỡng**: máy có CPU hoặc RAM ≥ 90% trong 2 heartbeat liên tiếp bị đánh dấu
   cảnh báo (cột "Canh bao" ở admin, thẻ đỏ + nhật ký trên web, ghi `server.log`). Đổi ngưỡng:
   `./bin/server --cpu-alert 80 --ram-alert 85 5500`. Lịch sử: menu `9` của admin.
-  File `agent.key` nằm trong `.gitignore`, không bao giờ commit.
 - `agent`: gửi % CPU và % RAM **thật** của máy. Linux: đọc `/proc/stat`, `/proc/meminfo`.
   macOS (không có `/proc`): hỏi kernel qua API Mach (`host_statistics`); % RAM tính như
   "Memory Used" của Activity Monitor. Nhiều agent chạy trên cùng 1 máy sẽ báo cùng 1 số.
@@ -130,14 +132,18 @@ make clean      # xoá thư mục bin/ và build/
     Không có cờ → chỉ giả lập, trả `SIMULATED shutdown|reboot`.
   - `--no-popup`: thông báo (`NOTIFY`) chỉ in ra terminal của agent. Mặc định agent hiện thêm
     popup (`osascript` trên macOS, `notify-send` trên Linux nếu có).
+  - `--recv-dir DIR`: thư mục lưu file admin gửi xuống (mặc định `received/`, tự tạo).
 - `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`. Menu:
   `1` đăng nhập · `2` xem danh sách · `3` gửi thông báo · `4` xem tiến trình ·
   `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất ·
-  `8` kết thúc tiến trình (theo PID xem ở mục 4) · `9` xem cảnh báo · `0` thoát.
+  `8` kết thúc tiến trình (theo PID xem ở mục 4) · `9` xem cảnh báo ·
+  `10` gửi file xuống máy · `0` thoát.
   Ở các mục điều khiển, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
   Mục 3 (thông báo) chọn được nhiều máy: `1,3,lab1-pc05`, hoặc `*` = cả phòng; kết quả hiện
   từng máy (OK / offline / không tồn tại...).
   Mục 5, 6, 8 hỏi xác nhận `y/n` trước khi gửi.
+  Mục 10 gửi 1 file (tối đa 10 MB, vd đề thi) tới máy trạm: nội dung mã hoá Base64, kiểm tra
+  CRC-32; máy trạm lưu vào `received/<tên_file>`. Giao diện web chưa hỗ trợ gửi file.
 
 - `web`: giao diện web, mở `http://localhost:8080` (hoặc `http_port`) trên trình duyệt, đăng nhập
   bằng tài khoản admin của server. Chạy từ thư mục gốc của project (để đọc `web/index.html`).
@@ -298,4 +304,6 @@ Security Group chỉ mở port 5500 cho IP của nhóm và phòng lab. Xem hư�
 - [x] Hướng dẫn + file systemd để deploy server lên AWS EC2 ([deploy/](deploy/))
 - [x] Unit test đầy đủ, coverage > 90% (`make coverage`), load test (`make loadtest`)
 - [x] Giao diện web (`bin/web`): dashboard trên trình duyệt, đủ 4 lệnh điều khiển
+- [x] Xác thực agent bằng khoá chung, `KILL` tiến trình, `NOTIFY` nhiều máy
+- [x] Cảnh báo vượt ngưỡng CPU/RAM (`ALERTS`), truyền file xuống máy trạm (`PUT`)
 - [ ] Deploy thật lên EC2 và kiểm thử theo [deploy/aws-setup.md](deploy/aws-setup.md) mục 7

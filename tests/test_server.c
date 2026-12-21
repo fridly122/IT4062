@@ -665,6 +665,104 @@ static void test_alerts(void)
     agent_set_alert_limits(DEFAULT_ALERT_CPU, DEFAULT_ALERT_RAM);
 }
 
+/* ==================== Truyền file: PUT / DATA / EOF ==================== */
+
+static void test_put(void)
+{
+    int ad = new_admin();
+    int ag = new_agent("pcF");
+    char line[MAX_LINE], expect[MAX_LINE];
+
+    const char *bad[] = {
+        "PUT pcF a.txt", "PUT pcF a.txt 10 x", "PUT pc/F a.txt 10", "PUT pcF ../a 10",
+        "PUT pcF .bashrc 10", "PUT pcF a.txt -1", "PUT pcF a.txt 1x", "PUT pcF a.txt 10485761",
+        "PUT pcF a.txt 1234567890",
+    };
+    int all = 1;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        all = all && is(req(ad, bad[i]), "201 BAD_SYNTAX\r\n");
+    CHECK("PUT sai cu phap (thieu/thua, ten co '/', bat dau '.', kich thuoc sai/qua 10 MB) -> 201", all);
+    int lo = new_client();
+    CHECK("PUT truoc LOGIN -> 300", is(req(lo, "PUT pcF a.txt 1"), "300 NOT_LOGGED_IN\r\n"));
+    CHECK("DATA/EOF khi khong co PUT -> bo qua, khong phan hoi",
+          is(req(lo, "DATA Zm9v"), "") && is(req(lo, "EOF 00000000"), "") && is(req(ad, "DATA Zm9v"), ""));
+    close_client(lo);
+    CHECK("PUT may khong ton tai -> 305", is(req(ad, "PUT pc99 a.txt 1"), "305 AGENT_NOT_FOUND\r\n"));
+    CHECK("PUT may offline -> 306", is(req(ad, "PUT pc01 a.txt 1"), "306 AGENT_OFFLINE\r\n"));
+
+    /* Thành công: "foobar" (6 byte) gửi trong 2 dòng DATA */
+    CHECK("PUT dung -> 140 READY", is(req(ad, "PUT pcF bai.txt 6"), "140 READY\r\n"));
+    Job *job = job_of_admin(ad);
+    int id = job ? job->id : 0;
+    snprintf(expect, sizeof(expect), "JOB %d PUT bai.txt 6\r\n", id);
+    CHECK("PUT: agent nhan 'JOB <id> PUT <ten> <so byte>'", is(got(ag), expect));
+    CHECK("dang PUT: lenh khac -> 308", is(req(ad, "LIST_AGENTS"), "308 BUSY\r\n"));
+    time_t d0 = job->deadline;
+    job->deadline -= 5;
+    CHECK("DATA: khong phan hoi admin", is(req(ad, "DATA Zm9v"), ""));
+    snprintf(expect, sizeof(expect), "DATA %d Zm9v\r\n", id);
+    CHECK("DATA: chuyen xuong agent kem job id, gia han deadline",
+          is(got(ag), expect) && job->file_received == 3 && job->deadline >= d0);
+    req(ad, "DATA YmFy");
+    got(ag);
+    CHECK("EOF: chuyen xuong agent", is(req(ad, "EOF 9EF61F95"), "") && job->file_eof);
+    snprintf(expect, sizeof(expect), "EOF %d 9EF61F95\r\n", id);
+    CHECK("EOF: agent nhan 'EOF <id> <crc>'", is(got(ag), expect));
+    CHECK("sau EOF: DATA them bi bo qua", is(req(ad, "DATA Zm9v"), "") && is(got(ag), ""));
+    snprintf(line, sizeof(line), "OUT %d da luu received/bai.txt (6 bytes)", id);
+    req(ag, line);
+    snprintf(line, sizeof(line), "END %d 100 OK", id);
+    req(ag, line);
+    CHECK("agent END -> admin nhan 130 RESULT 1",
+          is(got(ad), "130 RESULT 1\r\nda luu received/bai.txt (6 bytes)\r\n"));
+
+    /* Lỗi giữa chừng: admin nhận đúng 1 phản hồi lỗi, DATA/EOF sau đó bị bỏ qua */
+    const char *mid[][2] = {
+        { "DATA Zm9", "Base64 sai" }, { "DATA Zm9vYmFy", "qua kich thuoc" },
+        { "EOF 1234", "crc sai dinh dang" }, { "EOF 00000000", "chua du byte" },
+        { "DATA  Zm9v", "2 dau cach" },
+    };
+    for (int i = 0; i < 5; i++) {
+        req(ad, "PUT pcF b.bin 4");
+        got(ag);
+        char name[64];
+        snprintf(name, sizeof(name), "PUT loi: %s -> admin nhan 201, job ket thuc", mid[i][1]);
+        CHECK(name, is(req(ad, mid[i][0]), "201 BAD_SYNTAX\r\n") && job_of_admin(ad) == NULL &&
+              is(req(ad, "EOF 00000000"), ""));
+    }
+
+    /* Agent báo lỗi trước khi nhận hết (vd không ghi được đĩa) */
+    req(ad, "PUT pcF c.bin 3");
+    id = job_of_admin(ad)->id;
+    got(ag);
+    snprintf(line, sizeof(line), "END %d 500 SERVER_ERR", id);
+    req(ag, line);
+    CHECK("agent loi giua chung -> admin nhan 500; DATA/EOF den sau bi bo qua",
+          is(got(ad), "500 SERVER_ERR\r\n") && is(req(ad, "DATA Zm9v"), "") &&
+          is(req(ad, "EOF 9ef61f95"), "") && is(got(ag), ""));
+
+    /* Agent ngắt khi đang nhận / gửi xuống agent lỗi */
+    req(ad, "PUT pcF d.bin 3");
+    got(ag);
+    close(peer[ag]);
+    peer[ag] = -1;
+    CHECK("gui DATA xuong agent loi -> 306", is(req(ad, "DATA Zm9v"), "306 AGENT_OFFLINE\r\n"));
+    clients[ag].active = 0;
+    agent_set_offline(clients[ag].agent_idx, "test");
+    close(clients[ag].conn.fd);
+
+    int ag2 = new_agent("pcG");
+    req(ad, "PUT pcG e.bin 0");
+    got(ag2);
+    close(peer[ag2]);
+    peer[ag2] = -1;
+    CHECK("file 0 byte, gui EOF xuong agent loi -> 306", is(req(ad, "EOF 00000000"), "306 AGENT_OFFLINE\r\n"));
+    clients[ag2].active = 0;
+    agent_set_offline(clients[ag2].agent_idx, "test");
+    close(clients[ag2].conn.fd);
+    close_client(ad);
+}
+
 /* ==================== agents.c ==================== */
 
 static void test_agents_table(void)
@@ -715,6 +813,7 @@ int main(void)
     test_jobs_full();
     test_notify_multi();
     test_alerts();
+    test_put();
     test_agents_table();
 
     return test_summary("test_server");

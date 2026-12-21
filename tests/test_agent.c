@@ -40,6 +40,18 @@ static const char *job(const char *line, const AgentOptions *opt, int *ret)
     return out;
 }
 
+/* Chạy handle_transfer (dòng DATA/EOF), trả những gì agent gửi cho server */
+static const char *xf(const char *line)
+{
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    handle_transfer(sv[0], line);
+    close(sv[0]);
+    read_avail(sv[1], out, sizeof(out), 100);
+    close(sv[1]);
+    return out;
+}
+
 static int is(const char *s, const char *expect)
 {
     if (strcmp(s, expect) != 0) {
@@ -152,7 +164,7 @@ static void test_sysinfo(void)
 
 static void test_parse(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     int all = is(job("JOB", &opt, NULL), "") && is(job("JOB abc PS", &opt, NULL), "") &&
               is(job("JOB 1234567890 PS", &opt, NULL), "") && is(job("JOB 5", &opt, NULL), "") &&
               is(job("JOB 5x PS", &opt, NULL), "");
@@ -164,7 +176,7 @@ static void test_parse(void)
 
 static void test_notify(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     CHECK("NOTIFY -> OUT xac nhan + END 100",
           is(job("JOB 3 NOTIFY Het gio thuc hanh", &opt, NULL),
              "OUT 3 da hien thong bao\r\nEND 3 100 OK\r\n"));
@@ -184,7 +196,7 @@ static void test_notify(void)
 
 static void test_ps(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     const char *r = job("JOB 5 PS", &opt, NULL);
     int lines = count_lines(r);
     CHECK("PS: dong dau la tieu de PID, ket thuc END 100",
@@ -203,7 +215,7 @@ static void test_ps(void)
 
 static void test_power(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     CHECK("POWER mac dinh: chi gia lap", is(job("JOB 7 POWER reboot", &opt, NULL),
           "OUT 7 SIMULATED reboot\r\nEND 7 100 OK\r\n"));
     CHECK("POWER tham so sai -> 201", is(job("JOB 8 POWER off", &opt, NULL),
@@ -226,7 +238,7 @@ static void test_power(void)
 
 static void test_exec(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     CHECK("EXEC mac dinh -> 307", is(job("JOB 10 EXEC ls", &opt, NULL), "END 10 307 FORBIDDEN\r\n"));
     opt.allow_exec = 1;
     CHECK("EXEC khong co lenh -> 201", is(job("JOB 11 EXEC", &opt, NULL), "END 11 201 BAD_SYNTAX\r\n"));
@@ -275,7 +287,7 @@ static pid_t spawn_sleeper(int ignore_term)
 
 static void test_kill(void)
 {
-    AgentOptions opt = { 0, 0, 0 };
+    AgentOptions opt = { 0, 0, 0, NULL };
     char line[64], expect[160];
 
     /* Tiến trình thoát khi nhận SIGTERM. Nó là con của test nên thành zombie tới khi
@@ -318,6 +330,92 @@ static void test_kill(void)
           "END 37 201 BAD_SYNTAX\r\n"));
 }
 
+static int file_is(const char *path, const char *content)
+{
+    char buf[256] = "";
+    FILE *f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    return n == strlen(content) && memcmp(buf, content, n) == 0;
+}
+
+static void test_put(void)
+{
+    char dir[] = "/tmp/it4062_recv_XXXXXX";
+    mkdtemp(dir);
+    char sub[128], path[256], part[256];
+    snprintf(sub, sizeof(sub), "%s/nhan", dir);         /* Chưa có: agent tự tạo */
+    AgentOptions opt = { 0, 0, 0, sub };
+
+    /* Thành công: "foobar", crc32 9ef61f95 */
+    CHECK("PUT: chua gui END, cho DATA", is(job("JOB 40 PUT bai.txt 6", &opt, NULL), ""));
+    snprintf(part, sizeof(part), "%s/.bai.txt.part", sub);
+    snprintf(path, sizeof(path), "%s/bai.txt", sub);
+    CHECK("PUT: tu tao thu muc nhan + file tam .part", access(part, F_OK) == 0);
+    CHECK("DATA: khong gui gi", is(xf("DATA 40 Zm9v"), ""));
+    CHECK("DATA job id khac -> bo qua", is(xf("DATA 41 Zm9v"), ""));
+    xf("DATA 40 YmFy");
+    char expect[512];
+    snprintf(expect, sizeof(expect), "OUT 40 da luu %s (6 bytes, crc32 9ef61f95)\r\nEND 40 100 OK\r\n", path);
+    CHECK("EOF dung crc (chu hoa cung duoc) -> luu file, OUT + END 100", is(xf("EOF 40 9EF61F95"), expect));
+    CHECK("file nhan dung noi dung, xoa file tam", file_is(path, "foobar") && access(part, F_OK) != 0);
+    CHECK("sau khi xong: DATA/EOF cu bi bo qua", is(xf("DATA 40 Zm9v"), "") && is(xf("EOF 40 00000000"), ""));
+
+    /* File 0 byte */
+    job("JOB 42 PUT rong.txt 0", &opt, NULL);
+    CHECK("file 0 byte -> crc 00000000", strstr(xf("EOF 42 00000000"), "END 42 100 OK") != NULL);
+
+    /* CRC sai / thiếu byte -> 201, xoá file tạm, không tạo file */
+    job("JOB 43 PUT sai.txt 6", &opt, NULL);
+    xf("DATA 43 Zm9vYmFy");
+    snprintf(path, sizeof(path), "%s/sai.txt", sub);
+    CHECK("EOF sai crc -> END 201, khong luu file", is(xf("EOF 43 12345678"), "END 43 201 BAD_SYNTAX\r\n") &&
+          access(path, F_OK) != 0);
+    job("JOB 44 PUT thieu.txt 6", &opt, NULL);
+    xf("DATA 44 Zm9v");
+    CHECK("EOF khi chua du byte -> END 201", is(xf("EOF 44 9ef61f95"), "END 44 201 BAD_SYNTAX\r\n"));
+    job("JOB 45 PUT a.txt 2", &opt, NULL);
+    CHECK("DATA vuot kich thuoc -> END 201", is(xf("DATA 45 Zm9v"), "END 45 201 BAD_SYNTAX\r\n"));
+    job("JOB 46 PUT a.txt 2", &opt, NULL);
+    CHECK("DATA Base64 sai -> END 201", is(xf("DATA 46 Zm9"), "END 46 201 BAD_SYNTAX\r\n"));
+
+    /* PUT mới khi đang nhận dở -> bỏ file cũ */
+    job("JOB 47 PUT cu.txt 6", &opt, NULL);
+    job("JOB 48 PUT moi.txt 3", &opt, NULL);
+    snprintf(part, sizeof(part), "%s/.cu.txt.part", sub);
+    CHECK("PUT moi -> xoa file tam cua PUT cu, DATA cu bi bo qua",
+          access(part, F_OK) != 0 && is(xf("DATA 47 Zm9v"), ""));
+
+    /* Quá JOB_TIMEOUT không có dữ liệu -> bỏ */
+    xfer.last_ms -= (JOB_TIMEOUT + 1) * 1000LL;
+    transfer_check_timeout();
+    snprintf(part, sizeof(part), "%s/.moi.txt.part", sub);
+    CHECK("qua JOB_TIMEOUT khong co du lieu -> huy, xoa file tam", !xfer.active && access(part, F_OK) != 0);
+    transfer_check_timeout();                           /* Không có gì đang nhận: không làm gì */
+
+    /* Tham số sai, không tạo được thư mục / file */
+    CHECK("PUT ten co '/' -> 201", is(job("JOB 50 PUT ../x 1", &opt, NULL), "END 50 201 BAD_SYNTAX\r\n"));
+    CHECK("PUT thieu kich thuoc -> 201", is(job("JOB 51 PUT a.txt", &opt, NULL), "END 51 201 BAD_SYNTAX\r\n"));
+    CHECK("PUT qua 10 MB -> 201", is(job("JOB 52 PUT a.txt 10485761", &opt, NULL), "END 52 201 BAD_SYNTAX\r\n"));
+    CHECK("PUT thua tham so -> 201", is(job("JOB 53 PUT a.txt 1 x", &opt, NULL), "END 53 201 BAD_SYNTAX\r\n"));
+    snprintf(path, sizeof(path), "%s/file", dir);
+    write_file(path, "x", 0);
+    snprintf(sub, sizeof(sub), "%s/file/con", dir);     /* Cha là file thường -> mkdir lỗi */
+    opt.recv_dir = sub;
+    CHECK("khong tao duoc thu muc nhan -> 500", is(job("JOB 54 PUT a.txt 1", &opt, NULL), "END 54 500 SERVER_ERR\r\n"));
+    snprintf(sub, sizeof(sub), "%s/nhan/bai.txt", dir); /* Thư mục nhận là 1 file -> fopen lỗi */
+    opt.recv_dir = path;
+    CHECK("khong mo duoc file tam -> 500", is(job("JOB 55 PUT a.txt 1", &opt, NULL), "END 55 500 SERVER_ERR\r\n"));
+    CHECK("dong DATA thieu truong -> bo qua", is(xf("DATA 55"), "") && is(xf("rac"), ""));
+
+    char cmd[300];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+    if (system(cmd) != 0)
+        perror("rm");
+}
+
 static void test_run_command(void)
 {
     JobCtx ctx = { -1, 1, 0, 0, 0, 0 };     /* max_lines = 0: không gửi gì */
@@ -344,7 +442,7 @@ static void test_run_command(void)
 static void test_send_error(void)
 {
     /* Server đã đóng kết nối: gửi OUT/END lỗi -> handle_job trả -1 */
-    AgentOptions opt = { 1, 0, 0 };
+    AgentOptions opt = { 1, 0, 0, NULL };
     int sv[2];
     socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
     close(sv[1]);
@@ -368,6 +466,7 @@ int main(void)
     test_power();
     test_exec();
     test_kill();
+    test_put();
     test_run_command();
     test_send_error();
 

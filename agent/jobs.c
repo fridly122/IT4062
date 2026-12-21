@@ -1,5 +1,5 @@
 /*
- * agent/jobs.c - Thực hiện JOB: NOTIFY, PS, POWER, EXEC, KILL
+ * agent/jobs.c - Thực hiện JOB: NOTIFY, PS, POWER, EXEC, KILL, PUT (nhận file)
  *
  * PS, EXEC (và POWER thật) đều chạy 1 câu lệnh shell qua run_command():
  *   - fork() tạo tiến trình con; con chạy "/bin/sh -c <lệnh>", stdout + stderr
@@ -14,11 +14,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
+#include "codec.h"
 #include "coverage.h"
 #include "jobs.h"
 #include "protocol.h"
@@ -28,6 +31,8 @@
 #define RUN_KILLED  -2  /* run_command: lệnh chạy quá thời gian, đã bị kill */
 
 #define PS_MAX_LINES 51 /* PS: 1 dòng tiêu đề + 50 tiến trình */
+#define JOB_PENDING  0  /* Job chưa xong (PUT đang chờ DATA/EOF): chưa gửi END */
+#define DEFAULT_RECV_DIR "received"
 
 /* Thông tin job đang chạy, dùng khi gửi OUT */
 typedef struct {
@@ -430,6 +435,123 @@ static int job_kill(JobCtx *ctx, const char *arg)
     return RES_OK;
 }
 
+/* ---------------------------------------------------------------- */
+/*  PUT: nhận file                                                   */
+/* ---------------------------------------------------------------- */
+
+/* File đang nhận (mỗi lúc 1 file; PUT mới đến thì bỏ file cũ đang dở) */
+static struct {
+    int       active;
+    int       id;                       /* job_id của PUT */
+    FILE     *f;
+    long      size, received;
+    uint32_t  crc;
+    char      part[1024];               /* File tạm ".<tên>.part" */
+    char      path[1024];               /* File thật sau khi nhận đủ */
+    long long last_ms;                  /* Lần cuối có dữ liệu (để tính timeout) */
+} xfer;
+
+/* Bỏ file đang nhận dở: đóng và xoá file tạm */
+static void transfer_abort(const char *why)
+{
+    if (!xfer.active)
+        return;
+    printf("[agent] huy nhan file %s: %s\n", xfer.path, why);
+    fclose(xfer.f);
+    unlink(xfer.part);
+    xfer.active = 0;
+}
+
+/* JOB <id> PUT <tên> <số_byte>: mở file tạm, chờ DATA. Trả JOB_PENDING hoặc mã lỗi. */
+static int job_put(int id, const char *args, const AgentOptions *opt)
+{
+    char name[MAX_LINE];
+    long size = -1;
+    char extra;
+    if (sscanf(args, "%1023s %ld %c", name, &size, &extra) != 2 || !valid_filename(name) ||
+        size < 0 || size > MAX_FILE_SIZE)
+        return RES_BAD_SYNTAX;
+
+    transfer_abort("co lenh PUT moi");
+    const char *dir = opt->recv_dir ? opt->recv_dir : DEFAULT_RECV_DIR;
+    if (mkdir(dir, 0755) < 0 && errno != EEXIST) {
+        printf("[agent] khong tao duoc thu muc %s: %s\n", dir, strerror(errno));
+        return RES_SERVER_ERR;
+    }
+    snprintf(xfer.path, sizeof(xfer.path), "%s/%s", dir, name);
+    snprintf(xfer.part, sizeof(xfer.part), "%s/.%s.part", dir, name);
+    xfer.f = fopen(xfer.part, "wb");
+    if (xfer.f == NULL) {
+        printf("[agent] khong ghi duoc %s: %s\n", xfer.part, strerror(errno));
+        return RES_SERVER_ERR;
+    }
+    xfer.active = 1;
+    xfer.id = id;
+    xfer.size = size;
+    xfer.received = 0;
+    xfer.crc = 0;
+    xfer.last_ms = now_ms();
+    printf("[agent] dang nhan file %s (%ld bytes)...\n", xfer.path, size);
+    return JOB_PENDING;
+}
+
+int handle_transfer(int fd, const char *line)
+{
+    /* "DATA <id> <base64>" hoặc "EOF <id> <crc32>" */
+    char cmd[8], arg[MAX_LINE];
+    int id;
+    char extra;
+    if (sscanf(line, "%7s %d %1023s %c", cmd, &id, arg, &extra) != 3 || !xfer.active ||
+        id != xfer.id)
+        return 0;                       /* Không phải file đang nhận (vd đã huỷ): bỏ qua */
+    xfer.last_ms = now_ms();
+
+    if (strcmp(cmd, CMD_DATA) == 0) {
+        unsigned char buf[MAX_LINE];
+        int n = b64_decoded_len(arg);
+        if (n < 0 || xfer.received + n > xfer.size) {
+            transfer_abort("du lieu sai hoac qua kich thuoc");
+            return send_end(fd, id, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        }
+        b64_decode(arg, buf);
+        if (fwrite(buf, 1, n, xfer.f) != (size_t)n) {
+            transfer_abort("loi ghi dia");
+            return send_end(fd, id, RES_SERVER_ERR, "SERVER_ERR");
+        }
+        xfer.crc = crc32_update(xfer.crc, buf, n);
+        xfer.received += n;
+        return 0;
+    }
+
+    /* EOF: đủ byte và đúng CRC thì đổi tên file tạm thành file thật */
+    char crc_hex[16];
+    snprintf(crc_hex, sizeof(crc_hex), "%08x", (unsigned)xfer.crc);
+    if (fclose(xfer.f) != 0 || xfer.received != xfer.size || strcasecmp(arg, crc_hex) != 0) {
+        printf("[agent] file %s loi: nhan %ld/%ld bytes, crc %s (mong doi %s)\n", xfer.path,
+               xfer.received, xfer.size, crc_hex, arg);
+        unlink(xfer.part);
+        xfer.active = 0;
+        return send_end(fd, id, RES_BAD_SYNTAX, "BAD_SYNTAX");
+    }
+    xfer.active = 0;
+    if (rename(xfer.part, xfer.path) < 0) {
+        unlink(xfer.part);
+        return send_end(fd, id, RES_SERVER_ERR, "SERVER_ERR");
+    }
+    printf("[agent] da nhan file %s (%ld bytes, crc %s)\n", xfer.path, xfer.size, crc_hex);
+    char msg[MAX_LINE];
+    snprintf(msg, sizeof(msg), "da luu %.900s (%ld bytes, crc32 %s)", xfer.path, xfer.size, crc_hex);
+    if (send_out(fd, id, msg) < 0)
+        return -1;
+    return send_end(fd, id, RES_OK, "OK");
+}
+
+void transfer_check_timeout(void)
+{
+    if (xfer.active && now_ms() - xfer.last_ms > JOB_TIMEOUT * 1000LL)
+        transfer_abort("qua lau khong co du lieu");
+}
+
 /* Tên mã kết quả dùng trong END */
 static const char *code_name(int code)
 {
@@ -493,10 +615,14 @@ int handle_job(int fd, const char *line, const AgentOptions *opt)
         code = args[0] ? job_exec(&ctx, args, opt) : RES_BAD_SYNTAX;
     else if (strcmp(type, JOB_KILL) == 0)
         code = job_kill(&ctx, args);
+    else if (strcmp(type, JOB_PUT) == 0)
+        code = job_put(id, args, opt);
     else
         code = RES_BAD_SYNTAX;          /* Loại job lạ */
 
     if (ctx.send_err)
         return -1;
+    if (code == JOB_PENDING)            /* PUT: END sẽ gửi sau, khi nhận EOF */
+        return 0;
     return send_end(fd, id, code, code_name(code));
 }

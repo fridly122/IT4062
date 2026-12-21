@@ -14,6 +14,7 @@
 
 #include "accounts.h"
 #include "agents.h"
+#include "codec.h"
 #include "handler.h"
 #include "jobs.h"
 #include "log.h"
@@ -470,6 +471,115 @@ static void cmd_control(Client *cl, int argc, char *argv[])
         job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
 }
 
+/* ==================== Truyền file: PUT / DATA / EOF ====================
+ *   admin: PUT <host> <tên> <số_byte>   -> server tạo job, gửi "JOB <id> PUT <tên> <số_byte>"
+ *   server -> admin: 140 READY
+ *   admin: DATA <base64> (nhiều lần)    -> server chuyển "DATA <id> <base64>" xuống agent
+ *   admin: EOF <crc32>                  -> server chuyển "EOF <id> <crc32>"
+ *   agent kiểm tra số byte + CRC, lưu file, trả OUT/END như mọi job -> admin nhận 130 RESULT.
+ * DATA/EOF không bao giờ có phản hồi riêng: nếu job đã kết thúc (vd agent báo lỗi, quá hạn)
+ * thì bị bỏ qua, admin sẽ đọc được lỗi đó sau khi gửi EOF. */
+
+/* Số byte của PUT: 1..9 chữ số, 0..MAX_FILE_SIZE. Trả giá trị, hoặc -1 nếu sai. */
+static long parse_size(const char *s)
+{
+    int n = (int)strlen(s);
+    if (n < 1 || n > 9 || strspn(s, "0123456789") != (size_t)n)
+        return -1;
+    long v = atol(s);
+    return v <= MAX_FILE_SIZE ? v : -1;
+}
+
+/* PUT <hostname> <tên_file> <số_byte> */
+static void cmd_put(Client *cl, int argc, char *argv[])
+{
+    long size = argc == 4 ? parse_size(argv[3]) : -1;
+    if (argc != 4 || !valid_hostname(argv[1]) || !valid_filename(argv[2]) || size < 0) {
+        send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    if (!cl->logged_in) {
+        send_response(cl, RES_NOT_LOGGED_IN, "NOT_LOGGED_IN");
+        return;
+    }
+    int idx = agent_find(argv[1]);
+    if (idx < 0) {
+        send_response(cl, RES_AGENT_NOT_FOUND, "AGENT_NOT_FOUND");
+        return;
+    }
+    int agent_slot = find_agent_slot(idx);
+    if (!agent_get(idx)->online || agent_slot < 0) {
+        send_response(cl, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+        return;
+    }
+    Job *job = job_create((int)(cl - clients), agent_slot, CMD_PUT, argv[1]);
+    if (job == NULL) {
+        send_response(cl, RES_SERVER_ERR, "SERVER_ERR");
+        return;
+    }
+    job->file_size = size;
+
+    write_log("admin '%s' -> %s: PUT %s (%ld bytes) (job #%d)", cl->username, argv[1], argv[2],
+              size, job->id);
+    char line[MAX_LINE];
+    snprintf(line, sizeof(line), "%s %d %s %s %ld", CMD_JOB, job->id, CMD_PUT, argv[2], size);
+    if (send_line(clients[agent_slot].conn.fd, line) < 0) {
+        job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+        return;
+    }
+    send_response(cl, RES_READY, "READY");
+}
+
+/* Job PUT đang nhận dữ liệu của admin này (chưa EOF), hoặc NULL */
+static Job *put_job_of(Client *cl)
+{
+    Job *job = cl->type == CLIENT_ADMIN ? job_of_admin((int)(cl - clients)) : NULL;
+    return job && strcmp(job->type, CMD_PUT) == 0 && !job->file_eof ? job : NULL;
+}
+
+/* DATA <base64> — chuyển xuống agent, không phản hồi */
+static void cmd_data(Client *cl, int argc, char *argv[])
+{
+    Job *job = put_job_of(cl);
+    if (job == NULL)
+        return;                         /* Job đã kết thúc / không có: bỏ qua */
+    int n = argc == 2 ? b64_decoded_len(argv[1]) : -1;
+    if (n < 0 || job->file_received + n > job->file_size) {
+        job_finish(job, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    char line[MAX_LINE];
+    snprintf(line, sizeof(line), "%s %d %s", CMD_DATA, job->id, argv[1]);
+    if (send_line(clients[job->agent_slot].conn.fd, line) < 0) {
+        job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+        return;
+    }
+    job->file_received += n;
+    job->deadline = time(NULL) + JOB_TIMEOUT;   /* Còn dữ liệu đến -> gia hạn */
+}
+
+/* EOF <crc32> — đủ số byte thì chuyển xuống agent, chờ agent trả END */
+static void cmd_eof(Client *cl, int argc, char *argv[])
+{
+    Job *job = put_job_of(cl);
+    if (job == NULL)
+        return;
+    int crc_ok = argc == 2 && strlen(argv[1]) == 8 &&
+                 strspn(argv[1], "0123456789abcdefABCDEF") == 8;
+    if (!crc_ok || job->file_received != job->file_size) {
+        job_finish(job, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    char line[MAX_LINE];
+    snprintf(line, sizeof(line), "%s %d %s", CMD_EOF, job->id, argv[1]);
+    if (send_line(clients[job->agent_slot].conn.fd, line) < 0) {
+        job_finish(job, RES_AGENT_OFFLINE, "AGENT_OFFLINE");
+        return;
+    }
+    job->file_eof = 1;
+    job->deadline = time(NULL) + JOB_TIMEOUT;
+}
+
 /* OUT <job_id> [<1 dòng output...>] — thành công thì KHÔNG phản hồi */
 static void cmd_out(Client *cl, int argc, char *argv[])
 {
@@ -541,6 +651,8 @@ int handle_line(Client *cl, const char *line)
      * được ghi riêng trong jobs.c), và không bao giờ ghi mật khẩu của LOGIN / khoá của HELLO. */
     if (strcmp(cmd, CMD_LOGIN) == 0)
         write_log("%s:%d -> LOGIN ...", cl->ip, cl->port);
+    else if (strcmp(cmd, CMD_DATA) == 0)        /* Dữ liệu file: hàng nghìn dòng, không ghi */
+        ;
     else if (strcmp(cmd, CMD_HELLO) == 0)       /* Không ghi khoá agent: chỉ 4 từ đầu */
         write_log("%s:%d -> %.*s", cl->ip, cl->port, hello_prefix_len(line), line);
     else if (strcmp(cmd, CMD_HEARTBEAT) != 0 && strcmp(cmd, CMD_OUT) != 0 &&
@@ -556,14 +668,16 @@ int handle_line(Client *cl, const char *line)
                 strcmp(cmd, CMD_OUT) == 0 || strcmp(cmd, CMD_END) == 0 ||
                 strcmp(cmd, CMD_LOGIN) == 0 || strcmp(cmd, CMD_LOGOUT) == 0 ||
                 strcmp(cmd, CMD_LIST_AGENTS) == 0 || strcmp(cmd, CMD_QUIT) == 0 ||
-                strcmp(cmd, CMD_ALERTS) == 0;
+                strcmp(cmd, CMD_ALERTS) == 0 || strcmp(cmd, CMD_PUT) == 0 ||
+                strcmp(cmd, CMD_DATA) == 0 || strcmp(cmd, CMD_EOF) == 0;
     if (!known) {
         send_response(cl, RES_UNKNOWN_CMD, "UNKNOWN_CMD");
         return HANDLE_KEEP;
     }
 
-    /* 2. Admin đang chờ kết quả job thì chỉ được QUIT */
+    /* 2. Admin đang chờ kết quả job thì chỉ được QUIT (và DATA/EOF của PUT) */
     if (cl->type == CLIENT_ADMIN && strcmp(cmd, CMD_QUIT) != 0 &&
+        strcmp(cmd, CMD_DATA) != 0 && strcmp(cmd, CMD_EOF) != 0 &&
         job_of_admin((int)(cl - clients)) != NULL) {
         send_response(cl, RES_BUSY, "BUSY");
         return HANDLE_KEEP;
@@ -577,6 +691,10 @@ int handle_line(Client *cl, const char *line)
     int rest = strcmp(cmd, CMD_NOTIFY) == 0 || strcmp(cmd, CMD_EXEC) == 0 ||
                strcmp(cmd, CMD_OUT) == 0;
     int argc = split_tokens(buf, argv, rest ? 3 : MAX_TOKENS, rest);
+    if (argc < 0 && (strcmp(cmd, CMD_DATA) == 0 || strcmp(cmd, CMD_EOF) == 0)) {
+        cmd_data(cl, 0, argv);          /* DATA/EOF sai: kết thúc job PUT (nếu có), không phản hồi */
+        return HANDLE_KEEP;
+    }
     if (argc < 0) {     /* Có từ rỗng hoặc quá nhiều từ */
         send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
         return HANDLE_KEEP;
@@ -598,6 +716,12 @@ int handle_line(Client *cl, const char *line)
         cmd_list_agents(cl, argc);
     else if (strcmp(cmd, CMD_ALERTS) == 0)
         cmd_alerts(cl, argc);
+    else if (strcmp(cmd, CMD_PUT) == 0)
+        cmd_put(cl, argc, argv);
+    else if (strcmp(cmd, CMD_DATA) == 0)
+        cmd_data(cl, argc, argv);
+    else if (strcmp(cmd, CMD_EOF) == 0)
+        cmd_eof(cl, argc, argv);
     else if (is_control)
         cmd_control(cl, argc, argv);
     else if (strcmp(cmd, CMD_QUIT) == 0) {

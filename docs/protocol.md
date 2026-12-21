@@ -18,6 +18,7 @@ Hai file phải luôn khớp nhau.
 - `NOTIFY` gửi được tới **nhiều máy** trong 1 lệnh: `*` (cả phòng) hoặc `pc01,pc02,...` (mục 4.2).
 - **Cảnh báo vượt ngưỡng** CPU/RAM: cột thứ 9 `<alert>` trong `LIST_AGENTS` và lệnh mới
   `ALERTS` xem lịch sử cảnh báo (mục 3.6).
+- **Truyền file** admin → máy trạm: lệnh `PUT` + các dòng `DATA`/`EOF` (mục 4.7), mã `140 READY`.
 
 ---
 
@@ -78,6 +79,10 @@ Dạng nhiều dòng:  MÃ_SỐ TÊN_MÃ <n>\r\n
 | `<password>` | 1–31 ký tự, không có dấu cách (`MAX_PASSWORD`)              |
 | `<khoá>`     | 8–63 ký tự in được, không có dấu cách (`MIN_AGENT_KEY`, `MAX_AGENT_KEY`) |
 | `<job_id>`   | Số nguyên dương do server cấp                               |
+| `<tên_file>` | 1–63 ký tự, chỉ gồm chữ, số, `.`, `-`, `_`, không bắt đầu bằng `.` (`MAX_FILENAME`) |
+| `<số_byte>`  | Kích thước file: 1–9 chữ số, 0 … `MAX_FILE_SIZE` (10 MB)     |
+| `<base64>`   | Dữ liệu file mã hoá Base64 (RFC 4648), độ dài chia hết cho 4 |
+| `<crc32>`    | CRC-32 (như zip/PNG) của cả file, đúng 8 chữ số hex          |
 | `<nội dung...>`, `<câu lệnh...>` | Phần còn lại của dòng, ≥ 1 ký tự, không có ký tự điều khiển |
 
 Sai bất kỳ quy định nào → `201 BAD_SYNTAX`.
@@ -102,6 +107,8 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | `EXEC_TIMEOUT`       | 5 giây   | Agent chạy lệnh của `PS`/`EXEC` tối đa bao lâu, quá thì dừng lệnh |
 | `KILL_WAIT_MS`       | 2000 ms  | `KILL`: chờ tiến trình tự thoát sau `SIGTERM`, quá thì `SIGKILL` |
 | `MAX_JOB_LINES`      | 200 dòng | Số dòng output tối đa server giữ lại cho 1 job                 |
+| `MAX_FILE_SIZE`      | 10 MB    | `PUT`: kích thước file tối đa                                  |
+| `FILE_CHUNK`         | 600 byte | `PUT`: số byte mỗi dòng `DATA` (= 800 ký tự Base64)            |
 
 ---
 
@@ -121,6 +128,7 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | 110 | `LOGIN_OK`          | `RES_LOGIN_OK`          | Đăng nhập thành công                                            |
 | 120 | `LIST`              | `RES_LIST`              | Danh sách nhiều dòng: máy (mục 3.5) hoặc cảnh báo (mục 3.6)     |
 | 130 | `RESULT`            | `RES_RESULT`            | Kết quả lệnh điều khiển, nhiều dòng (mục 4)                     |
+| 140 | `READY`             | `RES_READY`             | `PUT`: server sẵn sàng nhận dữ liệu file (mục 4.7)              |
 | 200 | `UNKNOWN_CMD`       | `RES_UNKNOWN_CMD`       | Lệnh không tồn tại                                              |
 | 201 | `BAD_SYNTAX`        | `RES_BAD_SYNTAX`        | Sai số lượng hoặc định dạng tham số                             |
 | 202 | `LINE_TOO_LONG`     | `RES_LINE_TOO_LONG`     | Dòng dài quá `MAX_LINE` byte, cả dòng bị bỏ                     |
@@ -494,7 +502,51 @@ Chỉ `NOTIFY` nhận nhiều máy; `PS`, `POWER`, `EXEC`, `KILL` với `*` ho�
   server -> admin : da ket thuc pid 4321 (chrome) bang SIGTERM
   ```
 
-### 4.7. `JOB`, `OUT`, `END` — giữa server và agent
+### 4.7. `PUT` — gửi file xuống máy
+
+Dùng để phát đề thi, tài liệu… cho máy trạm. Vì giao thức là text theo dòng, nội dung file
+(có thể là nhị phân) được **mã hoá Base64** và chia thành nhiều dòng `DATA`.
+
+- **Ai gửi:** admin, **chỉ khi đã đăng nhập**.
+- **Trình tự:**
+  1. Admin: `PUT <hostname> <tên_file> <số_byte>`
+  2. Server kiểm tra như mọi lệnh điều khiển (cú pháp, đăng nhập, máy tồn tại/online, `BUSY`),
+     tạo job, gửi `JOB <id> PUT <tên_file> <số_byte>` cho agent và trả admin **`140 READY`**.
+     Lỗi thì trả mã lỗi như bảng ở mục 4.1 và dừng ở đây.
+  3. Admin gửi lần lượt `DATA <base64>` — mỗi dòng `FILE_CHUNK` = 600 byte của file. Server
+     **không phản hồi**, chuyển xuống agent dạng `DATA <id> <base64>` và gia hạn `JOB_TIMEOUT`.
+  4. Admin gửi `EOF <crc32>`. Server kiểm tra đã nhận đủ `<số_byte>` rồi chuyển `EOF <id> <crc32>`.
+  5. Agent ghi dần vào file tạm `.<tên_file>.part`; khi nhận `EOF` thì so số byte và CRC-32.
+     Đúng → đổi tên thành `<thư_mục_nhận>/<tên_file>` (ghi đè nếu đã có), trả
+     `OUT <id> da luu ...` + `END <id> 100 OK`. Sai → xoá file tạm, `END <id> 201 BAD_SYNTAX`.
+  6. Admin nhận `130 RESULT 1` + `da luu received/de-thi.pdf (52341 bytes, crc32 1a2b3c4d)`.
+- **Lỗi giữa chừng** (Base64 sai, nhiều byte hơn khai báo, `EOF` khi chưa đủ byte, `<crc32>`
+  sai định dạng, agent báo lỗi hoặc mất kết nối, quá `JOB_TIMEOUT` không có `DATA`): job kết thúc,
+  admin nhận **đúng 1** phản hồi lỗi (`201`, `306`, `500`, `502`). Các `DATA`/`EOF` admin gửi tiếp
+  sau đó bị server **bỏ qua im lặng**, nên admin cứ gửi hết rồi đọc 1 phản hồi là đủ.
+- `DATA`/`EOF` khi không có `PUT` đang chạy cũng bị bỏ qua, không phản hồi. Server không ghi
+  dòng `DATA` vào log.
+- Tên file không chứa `/` và không bắt đầu bằng `.` → không thể ghi ra ngoài thư mục nhận
+  (`../../etc/passwd`) hay tạo file ẩn. Thư mục nhận của agent: `--recv-dir` (mặc định `received/`).
+- **Ví dụ** (file 6 byte "foobar"):
+  ```
+  C: PUT lab1-pc01 bai.txt 6
+  S: 140 READY
+  C: DATA Zm9vYmFy
+  C: EOF 9ef61f95
+  S: 130 RESULT 1
+  S: da luu received/bai.txt (6 bytes, crc32 9ef61f95)
+  ```
+  Giữa server và agent:
+  ```
+  S→A: JOB 12 PUT bai.txt 6
+  S→A: DATA 12 Zm9vYmFy
+  S→A: EOF 12 9ef61f95
+  A→S: OUT 12 da luu received/bai.txt (6 bytes, crc32 9ef61f95)
+  A→S: END 12 100 OK
+  ```
+
+### 4.8. `JOB`, `OUT`, `END` — giữa server và agent
 
 | Lệnh  | Chiều           | Cú pháp                                    |
 |-------|-----------------|--------------------------------------------|
@@ -503,10 +555,11 @@ Chỉ `NOTIFY` nhận nhiều máy; `PS`, `POWER`, `EXEC`, `KILL` với `*` ho�
 |       |                 | `JOB <job_id> POWER shutdown\|reboot`      |
 |       |                 | `JOB <job_id> EXEC <câu lệnh...>`          |
 |       |                 | `JOB <job_id> KILL <pid>`                  |
+|       |                 | `JOB <job_id> PUT <tên_file> <số_byte>`, tiếp theo `DATA <job_id> <base64>`… và `EOF <job_id> <crc32>` (mục 4.7) |
 | `OUT` | agent → server  | `OUT <job_id> <1 dòng output...>`, hoặc `OUT <job_id>` cho dòng trống |
 | `END` | agent → server  | `END <job_id> <mã> <TÊN_MÃ>`                |
 
-- Agent phải gửi `END` cho **mọi** `JOB` nhận được, kể cả khi từ chối (`307 FORBIDDEN`) hoặc
+- Agent phải gửi `END` cho **mọi** `JOB` nhận được (với `PUT`: sau khi nhận `EOF` hoặc khi lỗi), kể cả khi từ chối (`307 FORBIDDEN`) hoặc
   lỗi (`500 SERVER_ERR`). `JOB` có loại lạ → `END <id> 201 BAD_SYNTAX`.
 - Mã trong `END`: `100 OK`, `201 BAD_SYNTAX`, `307 FORBIDDEN`, `309 NO_SUCH_PROCESS`, `500 SERVER_ERR`.
 - Thành công: server **không phản hồi** `OUT`/`END`. Lỗi: `201 BAD_SYNTAX` (sai định dạng),
@@ -533,6 +586,9 @@ Chỉ `NOTIFY` nhận nhiều máy; `PS`, `POWER`, `EXEC`, `KILL` với `*` ho�
 | `POWER`       | admin        | `POWER <hostname> shutdown\|reboot`    | `130 RESULT <n>` + n dòng |
 | `EXEC`        | admin        | `EXEC <hostname> <câu lệnh...>`        | `130 RESULT <n>` + n dòng |
 | `KILL`        | admin        | `KILL <hostname> <pid>`                | `130 RESULT 1` + 1 dòng |
+| `PUT`         | admin        | `PUT <hostname> <tên_file> <số_byte>`  | `140 READY`          |
+| `DATA`        | admin        | `DATA <base64>`                        | *(không phản hồi)*   |
+| `EOF`         | admin        | `EOF <crc32>`                          | `130 RESULT 1` + 1 dòng |
 | `QUIT`        | agent, admin | `QUIT`                                 | `101 BYE`            |
 | `JOB`         | server → agent | `JOB <job_id> <loại> [tham số...]`   | agent trả `OUT`... + `END` |
 
