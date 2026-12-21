@@ -102,6 +102,16 @@ static void job_output(JobCtx *ctx, const char *text)
 /*  Chạy lệnh shell                                                  */
 /* ---------------------------------------------------------------- */
 
+/* Thời điểm hiện tại tính bằng mili-giây (đồng hồ monotonic: không bị ảnh hưởng khi
+ * chỉnh giờ hệ thống). Dùng thay time() vì time() chỉ chính xác tới giây: lệnh bắt đầu
+ * lúc x,999 giây với hạn "x + 1" sẽ chỉ còn 1 ms. */
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 /*
  * Chạy "/bin/sh -c cmd", gửi từng dòng output (stdout + stderr) qua job_output().
  * Ký tự điều khiển trong output (tab, '\r'...) đổi thành dấu cách; dòng quá dài
@@ -147,19 +157,19 @@ static int run_command(const char *cmd, int timeout_sec, JobCtx *ctx)
     setpgid(pid, pid);                  /* Gọi cả ở cha để chắc chắn trước khi kill */
     close(pfd[1]);                      /* Cha chỉ đọc */
 
-    time_t deadline = time(NULL) + timeout_sec;
+    long long deadline = now_ms() + timeout_sec * 1000LL;
     char line[MAX_LINE];
     int len = 0;
     int killed = 0;
     char buf[1024];
 
     for (;;) {
-        time_t now = time(NULL);
-        if (now >= deadline) {
+        long long left = deadline - now_ms();      /* Số ms còn lại */
+        if (left <= 0) {
             killed = 1;
             break;
         }
-        struct timeval tv = { deadline - now, 0 };
+        struct timeval tv = { (time_t)(left / 1000), (suseconds_t)(left % 1000) * 1000 };
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(pfd[0], &rfds);
@@ -170,7 +180,7 @@ static int run_command(const char *cmd, int timeout_sec, JobCtx *ctx)
             break;
         }
         if (ready == 0)                 /* Hết giờ */
-            continue;                   /* Vòng sau sẽ thấy now >= deadline */
+            continue;                   /* Vòng sau sẽ thấy left <= 0 */
 
         ssize_t n = read(pfd[0], buf, sizeof(buf));
         if (n < 0 && errno == EINTR)
@@ -208,7 +218,7 @@ static int run_command(const char *cmd, int timeout_sec, JobCtx *ctx)
             killed = 1;                 /* Lỗi lạ: coi như phải dừng */
             break;
         }
-        if (time(NULL) >= deadline) {
+        if (now_ms() >= deadline) {
             killed = 1;
             break;
         }
