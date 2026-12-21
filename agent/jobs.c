@@ -19,6 +19,7 @@
 #include <sys/select.h>
 #include <sys/wait.h>
 
+#include "coverage.h"
 #include "jobs.h"
 #include "protocol.h"
 #include "stream.h"
@@ -137,6 +138,7 @@ static int run_command(const char *cmd, int timeout_sec, JobCtx *ctx)
         dup2(pfd[1], STDERR_FILENO);    /* stderr -> pipe */
         close(pfd[0]);
         close(pfd[1]);
+        COV_FLUSH();
         execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
         _exit(127);                     /* Chỉ tới đây nếu execl lỗi */
     }
@@ -254,13 +256,16 @@ static void show_popup(const char *text)
                 script[k++] = *p;
             }
             snprintf(script + k, sizeof(script) - k, "\" with title \"Thong bao tu admin\"");
+            COV_FLUSH();
             execlp("osascript", "osascript", "-e", script, (char *)NULL);
 #else
             /* Truyền text như 1 tham số riêng (không qua shell) -> không bị chèn lệnh */
+            COV_FLUSH();
             execlp("notify-send", "notify-send", "Thong bao tu admin", text, (char *)NULL);
 #endif
             _exit(127);                 /* Không có chương trình popup: bỏ qua */
         }
+        COV_FLUSH();
         _exit(0);
     }
     waitpid(pid, NULL, 0);              /* Con thoát ngay */

@@ -18,6 +18,7 @@ Chỉ dùng thư viện chuẩn của Python 3. In PASS/FAIL từng trường h�
 
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -25,7 +26,8 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(ROOT, "bin")
+# Thư mục chứa file chạy; "make coverage" đổi sang build/coverage/bin
+BIN = os.environ.get("IT4062_BIN", os.path.join(ROOT, "bin"))
 TIMEOUT = 3          # Giây chờ 1 dòng phản hồi bình thường
 JOB_TIMEOUT = 10     # Phải khớp JOB_TIMEOUT trong common/protocol.h
 MAX_JOB_LINES = 200  # Phải khớp MAX_JOB_LINES trong common/protocol.h
@@ -37,6 +39,17 @@ results = []
 def check(name, ok, detail=""):
     results.append(ok)
     print(("PASS" if ok else "FAIL") + "  " + name + ("" if ok else "   -> " + detail))
+
+
+def stop(proc, timeout=5):
+    """Gửi SIGINT (Ctrl+C) rồi chờ tiến trình thoát; quá lâu thì kill."""
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGINT)
+    try:
+        return proc.wait(timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.wait()
 
 
 def free_port():
@@ -153,15 +166,16 @@ def main():
                      ["--no-popup", "127.0.0.1", str(port), "real02"]):
             real_agents.append(subprocess.Popen([agent_bin] + args, stdout=subprocess.DEVNULL,
                                                 stderr=subprocess.STDOUT))
-        time.sleep(0.8)
+        wait_agents(port, ["real01", "real02"])
         run_real_agent_tests(port)
 
         check("server van chay sau toan bo test", server.poll() is None, "server da thoat")
     finally:
+        # Tắt bằng Ctrl+C (SIGINT) như người dùng: chương trình thoát gọn
+        # (và khi đo coverage, gcov chỉ ghi số liệu khi chương trình thoát bình thường)
         for p in real_agents:
-            p.terminate()
-        server.terminate()
-        server.wait()
+            stop(p)
+        stop(server)
         log = open(os.path.join(tmp, "server.log")).read() if os.path.exists(
             os.path.join(tmp, "server.log")) else ""
         shutil.rmtree(tmp, ignore_errors=True)
@@ -178,6 +192,21 @@ def job(a, line, timeout=TIMEOUT):
     """Gửi 1 lệnh điều khiển, trả (dòng đầu, các dòng output)."""
     a.send(line)
     return a.recv_multi(timeout)
+
+
+def wait_agents(port, hosts, limit=5):
+    """Chờ tới khi các agent thật đã đăng ký và gửi heartbeat (bản build coverage khởi động chậm hơn)"""
+    a = admin(port)
+    t = time.time()
+    while time.time() - t < limit:
+        a.send("LIST_AGENTS")
+        _, lines = a.recv_multi()
+        ready = [l.split(" ")[0] for l in lines if l.split(" ")[1:3] != ["online", "-"]
+                 and " online " in l]
+        if all(h in ready for h in hosts):
+            break
+        time.sleep(0.1)
+    a.close()
 
 
 def run_real_agent_tests(port):

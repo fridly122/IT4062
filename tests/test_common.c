@@ -1,0 +1,155 @@
+/*
+ * tests/test_common.c - Unit test cho common/: log.c, net.c và các trường hợp lỗi của stream.c
+ * (các trường hợp chính của stream.c nằm ở tests/test_stream.c)
+ *
+ * Chạy: make test
+ */
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+
+#include "log.h"
+#include "net.h"
+#include "protocol.h"
+#include "stream.h"
+#include "test_util.h"
+
+/* ==================== log.c ==================== */
+
+static void test_log(void)
+{
+    char path[] = "/tmp/it4062_log_XXXXXX";
+    close(mkstemp(path));
+
+    log_close();                                /* Chưa mở: không làm gì */
+    write_log("truoc khi mo file %d", 1);       /* Chỉ in ra stdout */
+    log_open(path);
+    write_log("agent %s online, cpu=%d", "pc01", 42);
+    write_log("dong thu %d", 2);
+    log_close();
+    write_log("sau khi dong file");             /* Không ghi vào file nữa */
+
+    char buf[512] = "";
+    FILE *f = fopen(path, "r");
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    unlink(path);
+
+    /* Dòng dạng "[2026-12-21 10:00:00] agent pc01 online, cpu=42" */
+    CHECK("log: dinh dang [YYYY-MM-DD HH:MM:SS] noi dung",
+          buf[0] == '[' && buf[5] == '-' && buf[8] == '-' && buf[11] == ' ' && buf[14] == ':' &&
+          buf[20] == ']' && strncmp(buf + 21, " agent pc01 online, cpu=42\n", 27) == 0);
+    int nl = 0;
+    for (char *p = buf; *p; p++)
+        nl += *p == '\n';
+    CHECK("log: dung 2 dong, khong ghi khi chua mo / da dong",
+          nl == 2 && strstr(buf, "dong thu 2\n") != NULL &&
+          strstr(buf, "truoc khi") == NULL && strstr(buf, "sau khi") == NULL);
+
+    log_open("/khong/ton/tai/thu/muc/server.log");  /* Mở lỗi: chỉ báo, không crash */
+    write_log("van ghi ra stdout");
+    CHECK("log: mo file loi -> khong crash, van ghi stdout", 1);
+    log_close();
+}
+
+/* ==================== net.c ==================== */
+
+/* Mở socket lắng nghe trên 127.0.0.1, port do hệ điều hành chọn */
+static int listen_any(int *port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    bind(fd, (struct sockaddr *)&addr, sizeof(addr));
+    listen(fd, 4);
+    getsockname(fd, (struct sockaddr *)&addr, &len);
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+static void test_net(void)
+{
+    int port;
+    int lfd = listen_any(&port);
+
+    int fd = tcp_connect("127.0.0.1", port);
+    CHECK("tcp_connect bang IP", fd >= 0);
+    CHECK("socket co FD_CLOEXEC (lenh con cua agent khong giu ket noi)",
+          fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC));
+    if (fd >= 0) {
+        int afd = accept(lfd, NULL, NULL);
+        send_line(fd, "HELLO");
+        Conn c;
+        conn_init(&c, afd);
+        char line[MAX_LINE];
+        CHECK("tcp_connect: gui/nhan duoc qua ket noi", recv_line(&c, line, sizeof(line)) == 5 &&
+              strcmp(line, "HELLO") == 0);
+        close(afd);
+        close(fd);
+    }
+
+    fd = tcp_connect("localhost", port);
+    CHECK("tcp_connect bang ten mien (localhost, qua getaddrinfo)", fd >= 0);
+    if (fd >= 0)
+        close(fd);
+    close(lfd);
+
+    CHECK("tcp_connect: port khong co ai lang nghe -> -1", tcp_connect("127.0.0.1", port) == -1);
+    CHECK("tcp_connect: ten mien khong ton tai -> -1", tcp_connect("khong-ton-tai.invalid", 5500) == -1);
+}
+
+/* ==================== stream.c: trường hợp lỗi ==================== */
+
+static void test_stream_errors(void)
+{
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    Conn c;
+    conn_init(&c, sv[1]);
+    char line[MAX_LINE];
+
+    char longline[MAX_LINE + 10];
+    memset(longline, 'a', sizeof(longline));
+    longline[MAX_LINE - 1] = '\0';          /* MAX_LINE - 1 ký tự + "\r\n" > MAX_LINE */
+    CHECK("send_line: dong qua MAX_LINE -> -1, khong gui gi", send_line(sv[0], longline) == -1 &&
+          read_avail(sv[1], line, sizeof(line), 0) == 0);
+    longline[MAX_LINE - 2] = '\0';          /* Vừa đúng MAX_LINE */
+    CHECK("send_line: dong vua dung MAX_LINE -> 0", send_line(sv[0], longline) == 0 &&
+          recv_line(&c, line, sizeof(line)) == MAX_LINE - 2);
+
+    /* Gửi đầy buffer (4096 byte) mà không có "\r\n" */
+    char junk[CONN_BUF_SIZE];
+    memset(junk, 'x', sizeof(junk));
+    send_all(sv[0], junk, sizeof(junk));
+    CHECK("recv_line: buffer day ma khong co \\r\\n -> STREAM_ERR",
+          recv_line(&c, line, sizeof(line)) == STREAM_ERR);
+    CHECK("conn_read: buffer da day -> -1 (khong recv them)", conn_read(&c) == -1);
+
+    close(sv[0]);
+    close(sv[1]);
+    CHECK("send_all vao socket da dong -> -1", send_all(sv[0], "x", 1) == -1);
+    conn_init(&c, sv[1]);
+    CHECK("conn_read tren socket da dong -> -1", conn_read(&c) == -1);
+}
+
+int main(void)
+{
+    signal(SIGPIPE, SIG_IGN);
+    quiet_stdout();
+
+    test_log();
+    test_net();
+    test_stream_errors();
+
+    return test_summary("test_common");
+}

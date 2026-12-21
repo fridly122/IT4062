@@ -1,0 +1,281 @@
+/*
+ * tests/test_agent.c - Unit test cho agent: jobs.c (thực hiện JOB) và sysinfo.c (CPU/RAM)
+ *
+ * - #include thẳng file .c để test được cả các hàm static (run_command, trim_utf8_tail...).
+ * - EXEC_TIMEOUT được đổi thành 1 giây để test "lệnh chạy quá lâu" không phải chờ 5 giây.
+ * - POWER thật và PS lỗi được test bằng chương trình GIẢ (shutdown, ps, head) trong 1 thư
+ *   mục tạm, đặt PATH chỉ gồm thư mục đó -> không bao giờ chạy lệnh shutdown thật.
+ *
+ * Chạy: make test
+ */
+
+#include "protocol.h"
+#undef EXEC_TIMEOUT
+#define EXEC_TIMEOUT 1
+
+#include "../agent/jobs.c"
+#include "../agent/sysinfo.c"
+
+#include <sys/stat.h>
+
+#include "test_util.h"
+
+static char out[64 * 1024];
+static char fake_ok[64], fake_fail[64];     /* Thư mục chứa chương trình giả */
+
+/* Chạy handle_job, trả những gì agent gửi cho server */
+static const char *job(const char *line, const AgentOptions *opt, int *ret)
+{
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    int r = handle_job(sv[0], line, opt);
+    if (ret)
+        *ret = r;
+    close(sv[0]);
+    read_avail(sv[1], out, sizeof(out), 100);
+    close(sv[1]);
+    return out;
+}
+
+static int is(const char *s, const char *expect)
+{
+    if (strcmp(s, expect) != 0) {
+        fprintf(stderr, "       nhan: \"%s\"\n       mong doi: \"%s\"\n", s, expect);
+        return 0;
+    }
+    return 1;
+}
+
+static void write_file(const char *path, const char *content, int exec)
+{
+    FILE *f = fopen(path, "w");
+    fputs(content, f);
+    fclose(f);
+    if (exec)
+        chmod(path, 0755);
+}
+
+/* Tạo 2 thư mục chương trình giả: fake_ok (mọi lệnh thành công, không in gì)
+ * và fake_fail (mọi lệnh trả mã lỗi 1) */
+static void make_fakes(void)
+{
+    char path[128];
+    snprintf(fake_ok, sizeof(fake_ok), "/tmp/it4062_ok_%d", (int)getpid());
+    snprintf(fake_fail, sizeof(fake_fail), "/tmp/it4062_fail_%d", (int)getpid());
+    mkdir(fake_ok, 0755);
+    mkdir(fake_fail, 0755);
+    const char *names[] = { "shutdown", "ps", "head" };
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof(path), "%s/%s", fake_ok, names[i]);
+        write_file(path, "#!/bin/sh\nexit 0\n", 1);
+        snprintf(path, sizeof(path), "%s/%s", fake_fail, names[i]);
+        write_file(path, "#!/bin/sh\nexit 1\n", 1);
+    }
+}
+
+static void remove_fakes(void)
+{
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", fake_ok, fake_fail);
+    if (system(cmd) != 0)
+        perror("rm");
+}
+
+/* ==================== sysinfo.c ==================== */
+
+static void test_sysinfo(void)
+{
+    const char *p = "/tmp/it4062_stat.txt";
+    CpuSample prev = { 0, 0 };
+
+    write_file(p, "cpu  100 0 100 700 100 0 0 0 0 0\ncpu0 1 2 3 4\n", 0);
+    CHECK("cpu: lan dau = trung binh tu luc bat may (20%)", sysinfo_cpu_percent(p, &prev) == 20);
+    write_file(p, "cpu  400 0 400 1000 200 0 0 0 0 0\n", 0);
+    /* Δtổng = 2000-1000 = 1000, Δrảnh = 1200-800 = 400 -> 60% */
+    CHECK("cpu: lan sau tinh theo hieu so (60%)", sysinfo_cpu_percent(p, &prev) == 60);
+    CHECK("cpu: khong doi (Δtong = 0) -> 0", sysinfo_cpu_percent(p, &prev) == 0);
+    write_file(p, "cpu  1 2 3 4 5 6 7\n", 0);         /* Kernel cũ: không có cột steal */
+    prev.total = prev.idle = 0;
+    CHECK("cpu: 7 cot (khong co steal) van doc duoc", sysinfo_cpu_percent(p, &prev) >= 0);
+    write_file(p, "intr 1 2 3\n", 0);
+    CHECK("cpu: sai dinh dang -> -1", sysinfo_cpu_percent(p, &prev) == -1);
+    CHECK("cpu: khong co file (macOS) -> -1", sysinfo_cpu_percent("/khong/co/stat", &prev) == -1);
+
+    write_file(p, "MemTotal:       1000 kB\nMemFree:  100 kB\nMemAvailable:    250 kB\n", 0);
+    CHECK("ram: (MemTotal - MemAvailable) / MemTotal = 75%", sysinfo_ram_percent(p) == 75);
+    write_file(p, "MemTotal:       1000 kB\nMemFree:  100 kB\n", 0);
+    CHECK("ram: thieu MemAvailable -> -1", sysinfo_ram_percent(p) == -1);
+    CHECK("ram: khong co file -> -1", sysinfo_ram_percent("/khong/co/meminfo") == -1);
+    unlink(p);
+
+    CHECK("clamp_percent: am -> 0, qua 100 -> 100", clamp_percent(-5) == 0 &&
+          clamp_percent(150) == 100 && clamp_percent(42) == 42);
+}
+
+/* ==================== jobs.c ==================== */
+
+static void test_parse(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    int all = is(job("JOB", &opt, NULL), "") && is(job("JOB abc PS", &opt, NULL), "") &&
+              is(job("JOB 1234567890 PS", &opt, NULL), "") && is(job("JOB 5", &opt, NULL), "") &&
+              is(job("JOB 5x PS", &opt, NULL), "");
+    CHECK("JOB sai dinh dang (khong doc duoc id) -> bo qua, khong gui gi", all);
+    CHECK("loai job la -> END 201", is(job("JOB 1 FOO", &opt, NULL), "END 1 201 BAD_SYNTAX\r\n"));
+    CHECK("loai job qua dai -> END 201",
+          is(job("JOB 1 ABCDEFGHIJKLMNOPQRSTUVWXYZ", &opt, NULL), "END 1 201 BAD_SYNTAX\r\n"));
+}
+
+static void test_notify(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    CHECK("NOTIFY -> OUT xac nhan + END 100",
+          is(job("JOB 3 NOTIFY Het gio thuc hanh", &opt, NULL),
+             "OUT 3 da hien thong bao\r\nEND 3 100 OK\r\n"));
+    CHECK("NOTIFY khong noi dung -> 201", is(job("JOB 3 NOTIFY", &opt, NULL),
+          "END 3 201 BAD_SYNTAX\r\n"));
+
+    /* Có popup: PATH trống -> không tìm thấy osascript/notify-send, bỏ qua lặng lẽ */
+    char *old = strdup(getenv("PATH"));
+    setenv("PATH", fake_ok, 1);
+    opt.popup = 1;
+    CHECK("NOTIFY popup (khong co chuong trinh popup) van tra OK",
+          is(job("JOB 4 NOTIFY co \"ngoac kep\" va \\ gach", &opt, NULL),
+             "OUT 4 da hien thong bao\r\nEND 4 100 OK\r\n"));
+    setenv("PATH", old, 1);
+    free(old);
+}
+
+static void test_ps(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    const char *r = job("JOB 5 PS", &opt, NULL);
+    int lines = count_lines(r);
+    CHECK("PS: dong dau la tieu de PID, ket thuc END 100",
+          strncmp(r, "OUT 5 ", 6) == 0 && strstr(r, "PID") != NULL &&
+          strstr(r, "END 5 100 OK\r\n") != NULL);
+    CHECK("PS: toi da 50 tien trinh + tieu de", lines >= 3 && lines <= PS_MAX_LINES + 1);
+    CHECK("PS co tham so -> 201", is(job("JOB 5 PS x", &opt, NULL), "END 5 201 BAD_SYNTAX\r\n"));
+
+    char *old = strdup(getenv("PATH"));
+    setenv("PATH", fake_ok, 1);                     /* ps/head giả: không in gì */
+    CHECK("PS khong co output -> END 500", is(job("JOB 6 PS", &opt, NULL),
+          "END 6 500 SERVER_ERR\r\n"));
+    setenv("PATH", old, 1);
+    free(old);
+}
+
+static void test_power(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    CHECK("POWER mac dinh: chi gia lap", is(job("JOB 7 POWER reboot", &opt, NULL),
+          "OUT 7 SIMULATED reboot\r\nEND 7 100 OK\r\n"));
+    CHECK("POWER tham so sai -> 201", is(job("JOB 8 POWER off", &opt, NULL),
+          "END 8 201 BAD_SYNTAX\r\n"));
+
+    /* --allow-power với shutdown GIẢ */
+    char *old = strdup(getenv("PATH"));
+    opt.allow_power = 1;
+    setenv("PATH", fake_ok, 1);
+    CHECK("--allow-power: shutdown thanh cong -> 'dang shutdown may'",
+          is(job("JOB 9 POWER shutdown", &opt, NULL), "OUT 9 dang shutdown may\r\nEND 9 100 OK\r\n"));
+    CHECK("--allow-power: reboot", is(job("JOB 9 POWER reboot", &opt, NULL),
+          "OUT 9 dang reboot may\r\nEND 9 100 OK\r\n"));
+    setenv("PATH", fake_fail, 1);
+    CHECK("--allow-power: shutdown loi (vd khong du quyen) -> 500",
+          is(job("JOB 9 POWER shutdown", &opt, NULL), "END 9 500 SERVER_ERR\r\n"));
+    setenv("PATH", old, 1);
+    free(old);
+}
+
+static void test_exec(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    CHECK("EXEC mac dinh -> 307", is(job("JOB 10 EXEC ls", &opt, NULL), "END 10 307 FORBIDDEN\r\n"));
+    opt.allow_exec = 1;
+    CHECK("EXEC khong co lenh -> 201", is(job("JOB 11 EXEC", &opt, NULL), "END 11 201 BAD_SYNTAX\r\n"));
+    CHECK("EXEC: stdout + stderr + exit code", is(job("JOB 12 EXEC echo hi; echo loi >&2; exit 3",
+          &opt, NULL), "OUT 12 hi\r\nOUT 12 loi\r\nOUT 12 [exit code 3]\r\nEND 12 100 OK\r\n"));
+    CHECK("EXEC: dong trong, tab -> dau cach, dong cuoi khong co \\n",
+          is(job("JOB 13 EXEC printf 'a\\tb\\n\\nc'", &opt, NULL),
+             "OUT 13 a b\r\nOUT 13\r\nOUT 13 c\r\nOUT 13 [exit code 0]\r\nEND 13 100 OK\r\n"));
+    CHECK("EXEC: lenh bi kill boi tin hieu -> exit code 128 + so hieu",
+          strstr(job("JOB 14 EXEC kill -9 $$", &opt, NULL), "OUT 14 [exit code 137]\r\n") != NULL);
+    CHECK("EXEC: lenh khong ton tai -> exit code 127",
+          strstr(job("JOB 15 EXEC khong_co_lenh_nay_123", &opt, NULL), "[exit code 127]") != NULL);
+
+    const char *r = job("JOB 16 EXEC seq 1 500", &opt, NULL);
+    CHECK("EXEC: output dai -> tong 200 dong (198 + bao cat + exit code)",
+          count_lines(r) == MAX_JOB_LINES + 1 && strstr(r, "OUT 16 198\r\n") != NULL &&
+          strstr(r, "OUT 16 199\r\n") == NULL &&
+          strstr(r, "OUT 16 ... (output bi cat)\r\nOUT 16 [exit code 0]\r\nEND 16 100 OK\r\n") != NULL);
+
+    /* Dòng 3000 byte toàn chữ "ệ" (3 byte UTF-8): bị cắt cho vừa MAX_LINE, không cắt giữa ký tự */
+    /* printf lặp định dạng cho mỗi tham số: in "ệ" 1000 lần (nhanh, vừa EXEC_TIMEOUT = 1s) */
+    r = job("JOB 17 EXEC printf 'ệ%.0s' $(seq 1 1000)", &opt, NULL);
+    const char *end = strstr(r, "\r\n");
+    int len = end ? (int)(end - r) : 0;
+    int text_len = len - (int)strlen("OUT 17 ");
+    CHECK("EXEC: dong qua dai bi cat <= MAX_LINE, khong cat giua ky tu UTF-8",
+          len + 2 <= MAX_LINE && len > MAX_LINE - 10 && text_len % 3 == 0);
+
+    r = job("JOB 18 EXEC sleep 5", &opt, NULL);
+    CHECK("EXEC: chay qua EXEC_TIMEOUT -> [killed after ...]",
+          is(r, "OUT 18 [killed after 1s]\r\nEND 18 100 OK\r\n"));
+}
+
+static void test_run_command(void)
+{
+    JobCtx ctx = { -1, 1, 0, 0, 0, 0 };     /* max_lines = 0: không gửi gì */
+    time_t t = time(NULL);
+    CHECK("run_command: dong output roi chay tiep -> van bi kill dung han",
+          run_command("exec >/dev/null 2>&1; sleep 5", 1, &ctx) == RUN_KILLED &&
+          time(NULL) - t <= 3);
+    CHECK("run_command: max_lines = 0 -> danh dau truncated",
+          run_command("echo x", 1, &ctx) == 0 && ctx.truncated && ctx.sent == 0);
+
+    char s[] = "ab\xe1\xbb";           /* "ab" + 2 byte đầu của "ệ" */
+    trim_utf8_tail(s, 4);
+    char s2[] = "\xe1\xbb\x87";        /* "ệ" đủ 3 byte: giữ nguyên */
+    trim_utf8_tail(s2, 3);
+    char s3[] = "\x87\x87";            /* Chỉ có byte tiếp theo: giữ nguyên */
+    trim_utf8_tail(s3, 2);
+    char s4[] = "a\xf0\x9f\x98";       /* Emoji 4 byte thiếu 1 */
+    trim_utf8_tail(s4, 4);
+    CHECK("trim_utf8_tail: bo ky tu bi cat do, giu ky tu du",
+          strcmp(s, "ab") == 0 && strcmp(s2, "\xe1\xbb\x87") == 0 && strlen(s3) == 2 &&
+          strcmp(s4, "a") == 0);
+}
+
+static void test_send_error(void)
+{
+    /* Server đã đóng kết nối: gửi OUT/END lỗi -> handle_job trả -1 */
+    AgentOptions opt = { 1, 0, 0 };
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    close(sv[1]);
+    CHECK("gui OUT loi -> handle_job tra -1", handle_job(sv[0], "JOB 1 EXEC echo a; echo b", &opt) == -1);
+    CHECK("gui END loi -> handle_job tra -1", handle_job(sv[0], "JOB 2 POWER reboot", &opt) == -1);
+    opt.allow_exec = 0;
+    CHECK("chi gui END (307) loi -> -1", handle_job(sv[0], "JOB 3 EXEC ls", &opt) == -1);
+    close(sv[0]);
+}
+
+int main(void)
+{
+    signal(SIGPIPE, SIG_IGN);
+    quiet_stdout();
+    make_fakes();
+
+    test_sysinfo();
+    test_parse();
+    test_notify();
+    test_ps();
+    test_power();
+    test_exec();
+    test_run_command();
+    test_send_error();
+
+    remove_fakes();
+    return test_summary("test_agent");
+}
