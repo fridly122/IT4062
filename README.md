@@ -38,6 +38,13 @@ Hệ thống gồm 4 chương trình viết bằng C, giao tiếp với nhau qua
   +---------+
 ```
 
+## Tài liệu
+
+- [docs/huong-dan-lap-trinh.md](docs/huong-dan-lap-trinh.md): project được lập trình như thế nào
+  (kiến trúc, từng module, kỹ thuật lập trình mạng, cách thêm lệnh mới)
+- [docs/protocol.md](docs/protocol.md): đặc tả giao thức
+- [docs/kiem-thu.md](docs/kiem-thu.md): kiểm thử, coverage, load test
+
 ## Cấu trúc thư mục
 
 ```
@@ -61,7 +68,7 @@ Hệ thống gồm 4 chương trình viết bằng C, giao tiếp với nhau qua
 │   ├── upstream.c  # Kết nối tới server giám sát (LOGIN, LIST_AGENTS, lệnh điều khiển)
 │   └── index.html  # Trang dashboard (HTML/CSS/JavaScript thuần, không thư viện ngoài)
 ├── tests/      # Unit test C, kiểm thử tích hợp/hệ thống, coverage, load test (Python)
-├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
+├── docs/       # Tài liệu: hướng dẫn lập trình, giao thức, kiểm thử, báo cáo tiến độ
 ├── deploy/     # Deploy server lên AWS EC2 (hướng dẫn + file systemd)
 ├── accounts.txt  # Tài khoản admin của server
 ├── Makefile

@@ -30,7 +30,7 @@
 
 /* Agent */
 #define CMD_HELLO           "HELLO"         /* HELLO AGENT <hostname> <ip> */
-#define CMD_HEARTBEAT       "HEARTBEAT"     /* HEARTBEAT <hostname> cpu=<n> ram=<n> */
+#define CMD_HEARTBEAT       "HEARTBEAT"     /* HEARTBEAT <hostname> cpu=<n> ram=<n> [mem=<u>/<t>] */
 #define CMD_OUT             "OUT"           /* OUT <job_id> [<1 dòng output>] */
 #define CMD_END             "END"           /* END <job_id> <mã> <TÊN_MÃ> */
 
