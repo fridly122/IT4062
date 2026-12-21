@@ -40,7 +40,7 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 
 ```
 .
-├── common/     # Code dùng chung: giao thức, truyền dòng, log
+├── common/     # Code dùng chung: giao thức, truyền dòng, log, kết nối TCP (getaddrinfo)
 ├── server/     # Mã nguồn server
 │   ├── main.c      # Vòng lặp select(), quản lý kết nối
 │   ├── handler.c   # Xử lý từng lệnh của giao thức
@@ -48,11 +48,13 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 │   ├── jobs.c      # Chuyển tiếp lệnh điều khiển admin -> agent và kết quả về
 │   └── accounts.c  # Đọc tài khoản admin từ file
 ├── agent/      # Mã nguồn agent
-│   └── main.c
+│   ├── main.c      # Đăng ký, heartbeat, CPU/RAM, nhận JOB
+│   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC (fork + pipe, timeout 5s)
 ├── admin/      # Mã nguồn admin
 │   └── main.c
 ├── tests/      # Unit test (make test) + kiểm thử tích hợp (make itest)
 ├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
+├── deploy/     # Deploy server lên AWS EC2 (hướng dẫn + file systemd)
 ├── accounts.txt  # Tài khoản admin của server
 ├── Makefile
 ├── README.md
@@ -67,7 +69,7 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 make            # build cả 3 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin)
 make test       # unit test module truyền dòng (tests/test_stream.c)
-make itest      # kiểm thử tích hợp server (tests/integration_test.py, cần python3, ~15 giây)
+make itest      # kiểm thử tích hợp server + agent thật (tests/integration_test.py, cần python3, ~25 giây)
 make clean      # xoá thư mục bin/
 ```
 
@@ -75,9 +77,12 @@ make clean      # xoá thư mục bin/
 
 ```bash
 ./bin/server <port> [accounts_file]  # vd: ./bin/server 5500
-./bin/agent  <server_ip> <port> [hostname]  # vd: ./bin/agent 127.0.0.1 5500
-./bin/admin  <server_ip> <port>      # vd: ./bin/admin 127.0.0.1 5500
+./bin/agent  [--allow-exec] [--allow-power] [--no-popup] <server> <port> [hostname]
+                                     # vd: ./bin/agent 127.0.0.1 5500
+./bin/admin  <server> <port>         # vd: ./bin/admin 127.0.0.1 5500
 ```
+
+`<server>` của agent/admin là IP hoặc tên miền (vd tên DNS public của EC2).
 
 - `agent`: `hostname` tuỳ chọn, mặc định lấy tên máy (`gethostname`). Chỉ cần truyền khi chạy
   nhiều agent trên cùng 1 máy, vì server không cho 2 agent online trùng hostname.
@@ -87,6 +92,13 @@ make clean      # xoá thư mục bin/
   hãy chạy server từ thư mục gốc của project.
 - `agent`: trên Linux gửi % CPU và % RAM thật (đọc `/proc/stat`, `/proc/meminfo`);
   trên macOS không có `/proc` nên dùng số ngẫu nhiên để demo.
+- `agent` — quyền điều khiển (mặc định an toàn):
+  - `--allow-exec`: cho admin chạy lệnh (`EXEC`). Không có cờ → trả `307 FORBIDDEN`.
+    Lệnh chạy bằng `/bin/sh -c`, tối đa 5 giây (quá thì bị kill), tối đa 200 dòng output.
+  - `--allow-power`: tắt/khởi động lại **thật** (cần chạy agent bằng `sudo`).
+    Không có cờ → chỉ giả lập, trả `SIMULATED shutdown|reboot`.
+  - `--no-popup`: thông báo (`NOTIFY`) chỉ in ra terminal của agent. Mặc định agent hiện thêm
+    popup (`osascript` trên macOS, `notify-send` trên Linux nếu có).
 - `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`. Menu:
   `1` đăng nhập · `2` xem danh sách · `3` gửi thông báo · `4` xem tiến trình ·
   `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất · `0` thoát.
@@ -182,21 +194,25 @@ Nếu chạy trên nhiều máy thật, thay `127.0.0.1` bằng IP của máy ch
 
 ### Demo điều khiển máy (mục 3–6 của admin)
 
-> Phía **server** và **admin** đã xong (kiểm tra bằng `make itest`). Phía **agent** (thực hiện
-> `JOB`, trả `OUT`/`END`) đang làm. Trước khi agent xong, lệnh điều khiển gửi tới agent
-> thật sẽ nhận `502 AGENT_TIMEOUT` sau 10 giây.
-
-Sau khi đăng nhập và xem danh sách (bước 4 ở trên):
+Để thử cả `EXEC`, chạy agent pc01 với `--allow-exec`:
+`./bin/agent --allow-exec 127.0.0.1 5500 pc01`. Sau khi đăng nhập và xem danh sách (bước 4 ở trên):
 
 - Chọn `3`, máy `1`, nội dung `Het gio thuc hanh` → máy pc01 hiện thông báo, admin nhận kết quả.
 - Chọn `4`, máy `1` → bảng tiến trình của pc01.
 - Chọn `5`, máy `1`, `2` (reboot), `y` → agent mặc định chỉ **giả lập** (`SIMULATED reboot`).
   Chạy agent với `--allow-power` mới tắt/khởi động lại thật.
-- Chọn `6`, máy `1`, câu lệnh `uptime`, `y` → agent mặc định từ chối (`307`, admin in
-  "May tu choi lenh nay"). Chạy agent với `--allow-exec` mới được chạy lệnh.
+- Chọn `6`, máy `1` (pc01, có `--allow-exec`), câu lệnh `uptime`, `y` → output của lệnh và
+  dòng cuối `[exit code 0]`. Thử `sleep 30` → sau 5 giây nhận `[killed after 5s]`.
+- Chọn `6`, máy `2` (pc02, không có cờ) → agent từ chối (`307`, admin in "May tu choi lenh nay").
 - Chọn `4`, gõ hostname `pc99` → "Khong tim thay may nay" (`305`); chọn máy đang offline → `306`.
 - Server ghi log mọi lệnh điều khiển, gồm cả câu lệnh `EXEC` đầy đủ:
-  `admin 'admin' -> pc01: EXEC uptime (job #4)`.
+  `admin 'admin' -> pc01: EXEC uptime (job #4)`. Terminal của agent cũng in mọi `JOB` nhận được.
+
+## Deploy lên AWS
+
+Server chạy trên EC2 (Ubuntu, systemd), agent và admin kết nối tới IP/tên DNS public của EC2.
+Security Group chỉ mở port 5500 cho IP của nhóm và phòng lab. Xem hướng dẫn từng bước:
+[deploy/aws-setup.md](deploy/aws-setup.md).
 
 ## Tiến độ
 
@@ -208,5 +224,7 @@ Sau khi đăng nhập và xem danh sách (bước 4 ở trên):
 - [x] Agent đo CPU/RAM thật (Linux), tài khoản admin đọc từ file
 - [x] Giao thức v2: `LIST_AGENTS` nhiều dòng, lệnh điều khiển `NOTIFY`/`PS`/`POWER`/`EXEC`
 - [x] Server chuyển tiếp lệnh điều khiển (job) + admin menu điều khiển (`make itest`)
-- [ ] Agent thực hiện lệnh điều khiển (`JOB` → `OUT`/`END`, `--allow-power`, `--allow-exec`)
-- [ ] Deploy server lên AWS EC2
+- [x] Agent thực hiện lệnh điều khiển (`JOB` → `OUT`/`END`, `--allow-power`, `--allow-exec`)
+- [x] Agent/admin kết nối bằng tên miền (`getaddrinfo`)
+- [x] Hướng dẫn + file systemd để deploy server lên AWS EC2 ([deploy/](deploy/))
+- [ ] Deploy thật lên EC2 và kiểm thử theo [deploy/aws-setup.md](deploy/aws-setup.md) mục 7
