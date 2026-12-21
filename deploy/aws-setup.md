@@ -61,7 +61,9 @@ git clone https://github.com/fridly122/IT4062.git
 cd IT4062
 make            # phải không có warning
 make test       # unit test
-make itest      # kiểm thử tích hợp (khoảng 25 giây)
+make itest      # kiểm thử tích hợp + hệ thống (khoảng 1 phút)
+make coverage   # đo coverage bằng gcc trên Linux (cần gcov: có sẵn trong build-essential)
+make loadtest   # kiểm thử chịu tải ngay trên EC2
 ```
 
 ## 4. File tài khoản riêng cho EC2

@@ -48,11 +48,12 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 │   ├── jobs.c      # Chuyển tiếp lệnh điều khiển admin -> agent và kết quả về
 │   └── accounts.c  # Đọc tài khoản admin từ file
 ├── agent/      # Mã nguồn agent
-│   ├── main.c      # Đăng ký, heartbeat, CPU/RAM, nhận JOB
+│   ├── main.c      # Đăng ký, heartbeat, nhận JOB
+│   ├── sysinfo.c   # Đọc % CPU, % RAM từ /proc (Linux)
 │   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC (fork + pipe, timeout 5s)
 ├── admin/      # Mã nguồn admin
 │   └── main.c
-├── tests/      # Unit test (make test) + kiểm thử tích hợp (make itest)
+├── tests/      # Unit test C, kiểm thử tích hợp/hệ thống, coverage, load test (Python)
 ├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
 ├── deploy/     # Deploy server lên AWS EC2 (hướng dẫn + file systemd)
 ├── accounts.txt  # Tài khoản admin của server
@@ -68,9 +69,11 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 ```bash
 make            # build cả 3 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin)
-make test       # unit test module truyền dòng (tests/test_stream.c)
-make itest      # kiểm thử tích hợp server + agent thật (tests/integration_test.py, cần python3, ~25 giây)
-make clean      # xoá thư mục bin/
+make test       # 4 bộ unit test C (156 test, ~3 giây)
+make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin thật (cần python3, ~1 phút)
+make coverage   # đo độ phủ code bằng gcov, yêu cầu >= 90% (~1,5 phút)
+make loadtest   # kiểm thử chịu tải server (~30 giây)
+make clean      # xoá thư mục bin/ và build/
 ```
 
 ## Chạy
@@ -107,6 +110,17 @@ make clean      # xoá thư mục bin/
 
 Server ghi log ra màn hình và vào file `server.log` (trong thư mục đang chạy lệnh).
 Nhấn `Ctrl+C` để tắt server.
+
+## Kiểm thử tự động
+
+Chi tiết và kết quả đo: [docs/kiem-thu.md](docs/kiem-thu.md).
+
+| Lệnh | Kết quả (macOS, M1) |
+|------|---------------------|
+| `make test` | 156/156 PASS |
+| `make itest` | 102/102 PASS |
+| `make coverage` | Unit test 97,2% (các module) · Tổng 95,4% (toàn bộ code) |
+| `make loadtest` | 13/13 PASS: 64 kết nối cùng lúc, ~16.000 lệnh admin/giây, p99 < 0,5 ms, không rò rỉ RAM |
 
 ## Kiểm thử thủ công
 
@@ -227,4 +241,5 @@ Security Group chỉ mở port 5500 cho IP của nhóm và phòng lab. Xem hư�
 - [x] Agent thực hiện lệnh điều khiển (`JOB` → `OUT`/`END`, `--allow-power`, `--allow-exec`)
 - [x] Agent/admin kết nối bằng tên miền (`getaddrinfo`)
 - [x] Hướng dẫn + file systemd để deploy server lên AWS EC2 ([deploy/](deploy/))
+- [x] Unit test đầy đủ, coverage > 90% (`make coverage`), load test (`make loadtest`)
 - [ ] Deploy thật lên EC2 và kiểm thử theo [deploy/aws-setup.md](deploy/aws-setup.md) mục 7
