@@ -1,0 +1,28 @@
+# deploy/monitor-agent.service - (Tuỳ chọn) chạy 1 agent ngay trên EC2
+#
+# Mục đích: kiểm thử CPU/RAM thật đọc từ /proc (Linux), không tốn thêm instance.
+# Agent này KHÔNG bật --allow-exec / --allow-power: EXEC trả 307, POWER chỉ giả lập.
+#
+# Cài đặt:
+#   sudo cp deploy/monitor-agent.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now monitor-agent
+
+[Unit]
+Description=IT4062 - Agent tren chinh EC2
+After=monitor-server.service
+Wants=monitor-server.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/IT4062
+# --no-popup: máy chủ không có màn hình
+ExecStart=/home/ubuntu/IT4062/bin/agent --no-popup 127.0.0.1 5500 aws-ec2
+KillSignal=SIGINT
+# Agent thoát khi mất kết nối server (vd server restart) -> luôn chạy lại
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

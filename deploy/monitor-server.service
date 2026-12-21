@@ -1,0 +1,33 @@
+# deploy/monitor-server.service - Chạy server bằng systemd trên EC2 (Ubuntu)
+#
+# Cài đặt (xem deploy/aws-setup.md, bước 5):
+#   sudo cp deploy/monitor-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now monitor-server
+#
+# Nếu repo không nằm ở /home/ubuntu/IT4062 hoặc user không phải "ubuntu",
+# sửa User, WorkingDirectory và ExecStart cho khớp.
+
+[Unit]
+Description=IT4062 - Server giam sat phong may
+# Chỉ chạy sau khi mạng đã sẵn sàng
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+# server.log được ghi vào thư mục này
+WorkingDirectory=/home/ubuntu/IT4062
+# File tài khoản để NGOÀI repo (mật khẩu riêng, không commit, git pull không bị xung đột)
+ExecStart=/home/ubuntu/IT4062/bin/server 5500 /home/ubuntu/monitor-accounts.txt
+# Server bắt SIGINT để đóng các kết nối và file log gọn gàng
+KillSignal=SIGINT
+# Server chết bất thường -> tự chạy lại sau 3 giây
+Restart=on-failure
+RestartSec=3
+# Mọi dòng server in ra stdout cũng vào journal: journalctl -u monitor-server -f
+
+[Install]
+# Tự chạy khi instance khởi động
+WantedBy=multi-user.target
