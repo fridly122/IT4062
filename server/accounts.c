@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "accounts.h"
+#include "keyfile.h"
 #include "log.h"
 #include "protocol.h"
 
@@ -16,6 +17,7 @@ typedef struct {
 
 static Account accounts[MAX_ACCOUNTS];
 static int num_accounts = 0;
+static char agent_key[MAX_AGENT_KEY];   /* "" = không yêu cầu khoá agent */
 
 /* Chuỗi gồm 1..max-1 ký tự in được, không có dấu cách */
 static int valid_field(const char *s, int max)
@@ -83,4 +85,21 @@ int accounts_check(const char *username, const char *password)
             return strcmp(accounts[i].password, password) == 0;
     }
     return 0;
+}
+
+void agent_key_set(const char *key)
+{
+    snprintf(agent_key, sizeof(agent_key), "%s", key ? key : "");
+}
+
+int agent_key_required(void)
+{
+    return agent_key[0] != '\0';
+}
+
+int agent_key_check(const char *key)
+{
+    if (!agent_key_required())
+        return 1;
+    return key != NULL && key_valid(key) && key_equal(key, agent_key);
 }

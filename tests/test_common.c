@@ -1,5 +1,5 @@
 /*
- * tests/test_common.c - Unit test cho common/: log.c, net.c và các trường hợp lỗi của stream.c
+ * tests/test_common.c - Unit test cho common/: log.c, net.c, keyfile.c và các trường hợp lỗi của stream.c
  * (các trường hợp chính của stream.c nằm ở tests/test_stream.c)
  *
  * Chạy: make test
@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "keyfile.h"
 #include "log.h"
 #include "net.h"
 #include "protocol.h"
@@ -142,6 +143,54 @@ static void test_stream_errors(void)
     CHECK("conn_read tren socket da dong -> -1", conn_read(&c) == -1);
 }
 
+/* ==================== keyfile.c ==================== */
+
+/* Ghi nội dung vào file tạm, trả đường dẫn (buffer tĩnh) */
+static const char *tmp_file(const char *content)
+{
+    static char path[64];
+    snprintf(path, sizeof(path), "/tmp/it4062_key_XXXXXX");
+    int fd = mkstemp(path);
+    if (write(fd, content, strlen(content)) < 0)
+        perror("write");
+    close(fd);
+    return path;
+}
+
+static void test_keyfile(void)
+{
+    CHECK("key_valid: 8 ky tu", key_valid("abcd1234"));
+    CHECK("key_valid: 63 ky tu",
+          key_valid("123456789012345678901234567890123456789012345678901234567890123"));
+    CHECK("key_valid: 7 ky tu -> sai", !key_valid("abc1234"));
+    CHECK("key_valid: 64 ky tu -> sai",
+          !key_valid("1234567890123456789012345678901234567890123456789012345678901234"));
+    CHECK("key_valid: co dau cach -> sai", !key_valid("abcd 1234"));
+    CHECK("key_valid: ky tu dieu khien -> sai", !key_valid("abcd\t1234"));
+
+    char key[MAX_AGENT_KEY];
+    const char *p = tmp_file("s3cret-key-01\r\ndong thu 2 bo qua\n");
+    CHECK("key_load: doc dong dau, bo CRLF", key_load(p, key, sizeof(key)) == KEY_OK &&
+          strcmp(key, "s3cret-key-01") == 0);
+    unlink(p);
+    p = tmp_file("");
+    CHECK("key_load: file rong -> KEY_INVALID", key_load(p, key, sizeof(key)) == KEY_INVALID);
+    unlink(p);
+    p = tmp_file("ngan\n");
+    CHECK("key_load: khoa qua ngan -> KEY_INVALID", key_load(p, key, sizeof(key)) == KEY_INVALID);
+    unlink(p);
+    p = tmp_file("du-dai-nhung\n");
+    CHECK("key_load: out qua nho -> KEY_INVALID", key_load(p, key, 8) == KEY_INVALID);
+    unlink(p);
+    CHECK("key_load: khong co file -> KEY_NO_FILE",
+          key_load("/tmp/khong/ton/tai.key", key, sizeof(key)) == KEY_NO_FILE);
+
+    CHECK("key_equal: giong nhau", key_equal("abcd1234", "abcd1234"));
+    CHECK("key_equal: khac 1 ky tu", !key_equal("abcd1234", "abcd1235"));
+    CHECK("key_equal: khac do dai", !key_equal("abcd1234", "abcd12345"));
+    CHECK("key_equal: chuoi rong", key_equal("", "") && !key_equal("", "a"));
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -150,6 +199,7 @@ int main(void)
     test_log();
     test_net();
     test_stream_errors();
+    test_keyfile();
 
     return test_summary("test_common");
 }

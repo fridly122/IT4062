@@ -1,8 +1,11 @@
 /*
  * server/main.c - Server trung tâm, phục vụ nhiều client cùng lúc bằng select()
  *
- * Cách dùng: ./bin/server <port> [accounts_file]
+ * Cách dùng: ./bin/server [--agent-key FILE] <port> [accounts_file]
  *   accounts_file: file tài khoản admin, mặc định accounts.txt (xem accounts.h)
+ *   --agent-key FILE: khoá chung của agent (common/keyfile.h), mặc định agent.key.
+ *       Có file -> agent phải gửi đúng khoá trong HELLO mới được đăng ký.
+ *       Không truyền cờ và không có agent.key -> tắt xác thực agent (có cảnh báo).
  *
  * Ý tưởng: chỉ có 1 tiến trình, 1 luồng. select() chờ đến khi có ít nhất
  * 1 socket "sẵn sàng" (có kết nối mới hoặc có dữ liệu), rồi server xử lý
@@ -25,6 +28,7 @@
 #include "client.h"
 #include "handler.h"
 #include "jobs.h"
+#include "keyfile.h"
 #include "log.h"
 #include "protocol.h"
 #include "stream.h"
@@ -32,6 +36,7 @@
 #define BACKLOG   16            /* Số kết nối chờ accept tối đa trong hàng đợi */
 #define LOG_FILE  "server.log"
 #define ACCOUNTS_FILE "accounts.txt"    /* File tài khoản admin mặc định */
+#define AGENT_KEY_FILE "agent.key"      /* File khoá agent mặc định */
 
 Client clients[MAX_CLIENTS];            /* Ô active = 0 là ô trống (xem client.h) */
 
@@ -47,8 +52,9 @@ static void on_sigint(int sig)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s <port> [accounts_file]\n", prog);
+    fprintf(stderr, "Usage: %s [--agent-key FILE] <port> [accounts_file]\n", prog);
     fprintf(stderr, "Vi du: %s %d %s\n", prog, DEFAULT_PORT, ACCOUNTS_FILE);
+    fprintf(stderr, "       %s --agent-key /etc/monitor/agent.key %d\n", prog, DEFAULT_PORT);
 }
 
 /* Tạo socket lắng nghe: socket -> setsockopt -> bind -> listen.
@@ -200,18 +206,44 @@ static void handle_client_data(Client *cl)
 
 int main(int argc, char *argv[])
 {
-    if (argc != 2 && argc != 3) {
+    /* Tách cờ "--..." (kèm giá trị) ra khỏi tham số vị trí (port, accounts_file) */
+    const char *pos[2];
+    int npos = 0;
+    const char *key_file = NULL;            /* NULL = dùng mặc định agent.key nếu có */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--agent-key") == 0 && i + 1 < argc)
+            key_file = argv[++i];
+        else if (strncmp(argv[i], "--", 2) == 0 || npos == 2) {
+            if (strncmp(argv[i], "--", 2) == 0)
+                fprintf(stderr, "[server] tuy chon khong hop le: %s\n", argv[i]);
+            print_usage(argv[0]);
+            return 1;
+        } else
+            pos[npos++] = argv[i];
+    }
+    if (npos == 0) {
         print_usage(argv[0]);
         return 1;
     }
-    const char *accounts_file = argc == 3 ? argv[2] : ACCOUNTS_FILE;
+    const char *accounts_file = npos == 2 ? pos[1] : ACCOUNTS_FILE;
 
     char *end;
-    long port = strtol(argv[1], &end, 10);
+    long port = strtol(pos[0], &end, 10);
     if (*end != '\0' || port <= 0 || port > 65535) {
-        fprintf(stderr, "[server] port khong hop le: %s\n", argv[1]);
+        fprintf(stderr, "[server] port khong hop le: %s\n", pos[0]);
         return 1;
     }
+
+    /* Khoá agent: cờ --agent-key thì file bắt buộc phải có; mặc định thì có thể thiếu */
+    char key[MAX_AGENT_KEY];
+    int kr = key_load(key_file ? key_file : AGENT_KEY_FILE, key, sizeof(key));
+    if (kr == KEY_INVALID || (kr == KEY_NO_FILE && key_file != NULL)) {
+        fprintf(stderr, "[server] %s file khoa agent: %s (can %d-%d ky tu, khong dau cach)\n",
+                kr == KEY_NO_FILE ? "khong mo duoc" : "sai dinh dang",
+                key_file ? key_file : AGENT_KEY_FILE, MIN_AGENT_KEY, MAX_AGENT_KEY - 1);
+        return 1;
+    }
+    agent_key_set(kr == KEY_OK ? key : NULL);
 
     /* Client ngắt đột ngột rồi server send() vào socket đó sẽ sinh SIGPIPE,
      * mặc định làm chết chương trình. Bỏ qua để send() chỉ trả lỗi. */
@@ -246,6 +278,12 @@ int main(int argc, char *argv[])
 
     write_log("[server] starting on port %ld...", port);
     write_log("[server] loaded %d admin account(s) from %s", n_accounts, accounts_file);
+    if (agent_key_required())
+        write_log("[server] agent authentication ON (key from %s)",
+                  key_file ? key_file : AGENT_KEY_FILE);
+    else
+        write_log("[server] WARNING: khong co %s -> agent KHONG can khoa (chi nen dung khi thu)",
+                  AGENT_KEY_FILE);
 
     while (running) {
         /*

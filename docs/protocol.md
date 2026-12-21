@@ -1,4 +1,4 @@
-# Giao thức ứng dụng — Hệ thống giám sát phòng máy (phiên bản 2)
+# Giao thức ứng dụng — Hệ thống giám sát phòng máy (phiên bản 3)
 
 Tài liệu mô tả giao thức tầng ứng dụng giữa **agent**, **admin** và **server**.
 Giao thức chạy trên TCP, dạng text (giống SMTP/FTP), dễ đọc và dễ thử bằng `nc`/`telnet`.
@@ -11,6 +11,9 @@ Hai file phải luôn khớp nhau.
 - Thêm 4 lệnh điều khiển máy của admin: `NOTIFY`, `PS`, `POWER`, `EXEC` (mục 4).
 - Thêm lệnh server → agent `JOB` và agent → server `OUT`, `END` để chuyển tiếp lệnh điều khiển.
 - Thêm mã `130 RESULT`, `305`–`308`, `502`.
+
+**Thay đổi ở phiên bản 3:**
+- `HELLO` có thêm tham số `<khoá>` để server **xác thực agent** (mục 3.1).
 
 ---
 
@@ -69,6 +72,7 @@ Dạng nhiều dòng:  MÃ_SỐ TÊN_MÃ <n>\r\n
 | `mem=<u>/<t>` | (Tuỳ chọn) RAM đã dùng / tổng RAM, đơn vị MB: số nguyên 1–9 chữ số, `<t>` ≥ 1, `<u>` ≤ `<t>` |
 | `<username>` | 1–31 ký tự, không có dấu cách (`MAX_USERNAME`)              |
 | `<password>` | 1–31 ký tự, không có dấu cách (`MAX_PASSWORD`)              |
+| `<khoá>`     | 8–63 ký tự in được, không có dấu cách (`MIN_AGENT_KEY`, `MAX_AGENT_KEY`) |
 | `<job_id>`   | Số nguyên dương do server cấp                               |
 | `<nội dung...>`, `<câu lệnh...>` | Phần còn lại của dòng, ≥ 1 ký tự, không có ký tự điều khiển |
 
@@ -116,7 +120,7 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | 201 | `BAD_SYNTAX`        | `RES_BAD_SYNTAX`        | Sai số lượng hoặc định dạng tham số                             |
 | 202 | `LINE_TOO_LONG`     | `RES_LINE_TOO_LONG`     | Dòng dài quá `MAX_LINE` byte, cả dòng bị bỏ                     |
 | 300 | `NOT_LOGGED_IN`     | `RES_NOT_LOGGED_IN`     | Lệnh cần đăng nhập admin nhưng kết nối chưa đăng nhập           |
-| 301 | `WRONG_PASS`        | `RES_WRONG_PASS`        | Sai tên đăng nhập hoặc mật khẩu                                 |
+| 301 | `WRONG_PASS`        | `RES_WRONG_PASS`        | Sai tên đăng nhập hoặc mật khẩu; hoặc agent sai/thiếu khoá      |
 | 302 | `ALREADY_LOGGED_IN` | `RES_ALREADY_LOGGED_IN` | Kết nối đã có vai trò (đã `HELLO` hoặc đã `LOGIN`)               |
 | 303 | `NOT_REGISTERED`    | `RES_NOT_REGISTERED`    | Lệnh của agent (`HEARTBEAT`, `OUT`, `END`) từ kết nối chưa `HELLO`, hoặc hostname không khớp |
 | 304 | `HOSTNAME_IN_USE`   | `RES_HOSTNAME_IN_USE`   | `HELLO` với hostname đang được 1 agent online khác sử dụng       |
@@ -141,19 +145,28 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
 ### 3.1. `HELLO` — agent đăng ký với server
 
 - **Ai gửi:** agent, ngay sau khi kết nối.
-- **Cú pháp:** `HELLO AGENT <hostname> <ip>`
+- **Cú pháp:** `HELLO AGENT <hostname> <ip> [<khoá>]`
 - **Ý nghĩa:** báo cho server biết kết nối này là agent của máy `<hostname>` có địa chỉ `<ip>`.
   Server thêm máy vào danh sách với trạng thái `online`. Nếu hostname đã có trong danh sách
   ở trạng thái `offline` (máy kết nối lại) thì server cập nhật thông tin và đánh dấu lại `online`.
+- **Xác thực agent:** server và mọi agent dùng chung 1 **khoá bí mật** đọc từ file
+  (mặc định `agent.key`, đổi bằng `--agent-key` / `--key-file`). Nếu server có khoá, agent
+  phải gửi đúng `<khoá>` mới được đăng ký; nhờ vậy máy lạ biết địa chỉ server cũng không giả
+  làm agent được. Server so sánh khoá trong thời gian không đổi và **không ghi khoá vào log**.
+  Server không có file khoá thì bỏ qua `<khoá>` (chỉ nên dùng khi thử, server ghi cảnh báo).
 - **Phản hồi:**
   - `100 OK` — đăng ký thành công
   - `201 BAD_SYNTAX` — thiếu/thừa tham số, từ thứ hai không phải `AGENT`, hostname hoặc ip sai định dạng
+  - `301 WRONG_PASS` — server yêu cầu khoá mà agent không gửi, gửi sai hoặc sai định dạng
   - `302 ALREADY_LOGGED_IN` — kết nối này đã `HELLO` hoặc đã `LOGIN` trước đó
   - `304 HOSTNAME_IN_USE` — hostname đang `online` trên 1 kết nối khác
 - **Ví dụ:**
   ```
-  C: HELLO AGENT lab1-pc01 192.168.1.11
+  C: HELLO AGENT lab1-pc01 192.168.1.11 7f3a9c0e5b2d41e8
   S: 100 OK
+
+  C: HELLO AGENT may-la 10.0.0.66
+  S: 301 WRONG_PASS
   ```
 
 ### 3.2. `HEARTBEAT` — agent báo còn sống
@@ -414,7 +427,7 @@ Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job
 
 | Lệnh          | Ai gửi       | Cú pháp                                | Phản hồi thành công  |
 |---------------|--------------|----------------------------------------|----------------------|
-| `HELLO`       | agent        | `HELLO AGENT <hostname> <ip>`          | `100 OK`             |
+| `HELLO`       | agent        | `HELLO AGENT <hostname> <ip> [<khoá>]` | `100 OK`             |
 | `HEARTBEAT`   | agent        | `HEARTBEAT <hostname> cpu=<n> ram=<n>` | *(không phản hồi)*   |
 | `OUT`         | agent        | `OUT <job_id> [<dòng...>]`             | *(không phản hồi)*   |
 | `END`         | agent        | `END <job_id> <mã> <TÊN_MÃ>`           | *(không phản hồi)*   |

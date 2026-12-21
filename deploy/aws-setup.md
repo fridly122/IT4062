@@ -77,6 +77,14 @@ chmod 600 ~/monitor-accounts.txt # chỉ user ubuntu đọc được
 
 File này nằm ngoài thư mục repo nên `git pull` không bị xung đột và không bao giờ bị commit.
 
+Tạo luôn **khoá agent** (agent nào không có đúng khoá sẽ bị server từ chối):
+
+```bash
+openssl rand -hex 16 > ~/monitor-agent.key
+chmod 600 ~/monitor-agent.key
+cat ~/monitor-agent.key          # chép nội dung này sang máy lab (file agent.key)
+```
+
 ## 5. Chạy server bằng systemd
 
 ```bash
@@ -105,7 +113,8 @@ cd ~/IT4062 && git pull && make && sudo systemctl restart monitor-server monitor
 ## 6. Kết nối từ máy lab và laptop
 
 ```bash
-# Agent ở máy lab (dùng IP hoặc tên DNS public của EC2, đều được)
+# Agent ở máy lab (dùng IP hoặc tên DNS public của EC2, đều được).
+# Trước tiên lưu khoá (bước 4) vào file agent.key trong thư mục IT4062 của máy lab.
 ./bin/agent <PUBLIC_DNS_HOAC_IP> 5500
 ./bin/agent --allow-exec <PUBLIC_DNS_HOAC_IP> 5500 lab1-pc01   # nếu muốn demo EXEC
 

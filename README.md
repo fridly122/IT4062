@@ -93,8 +93,8 @@ make clean      # xoá thư mục bin/ và build/
 ## Chạy
 
 ```bash
-./bin/server <port> [accounts_file]  # vd: ./bin/server 5500
-./bin/agent  [--allow-exec] [--allow-power] [--no-popup] <server> <port> [hostname]
+./bin/server [--agent-key FILE] <port> [accounts_file]  # vd: ./bin/server 5500
+./bin/agent  [--allow-exec] [--allow-power] [--no-popup] [--key-file FILE] <server> <port> [hostname]
                                      # vd: ./bin/agent 127.0.0.1 5500
 ./bin/admin  <server> <port>         # vd: ./bin/admin 127.0.0.1 5500
 ./bin/web    <server> <port> [http_port]  # vd: ./bin/web 127.0.0.1 5500 -> http://localhost:8080
@@ -108,6 +108,14 @@ make clean      # xoá thư mục bin/ và build/
   `<username> <password>`, dòng bắt đầu bằng `#` là chú thích. Không đọc được file thì
   server báo lỗi và không chạy. Vì đường dẫn mặc định tính từ thư mục đang chạy lệnh,
   hãy chạy server từ thư mục gốc của project.
+- **Xác thực agent** (khoá chung `agent.key`): tạo 1 lần rồi chép file này sang mọi máy lab.
+  ```bash
+  openssl rand -hex 16 > agent.key && chmod 600 agent.key
+  ```
+  Server và agent tự đọc `agent.key` trong thư mục đang chạy (hoặc chỉ định bằng
+  `--agent-key` / `--key-file`). Agent sai/thiếu khoá bị từ chối (`301`) và server ghi log.
+  Không có `agent.key` thì server **không** kiểm tra khoá (chỉ để thử, server in cảnh báo).
+  File `agent.key` nằm trong `.gitignore`, không bao giờ commit.
 - `agent`: gửi % CPU và % RAM **thật** của máy. Linux: đọc `/proc/stat`, `/proc/meminfo`.
   macOS (không có `/proc`): hỏi kernel qua API Mach (`host_statistics`); % RAM tính như
   "Memory Used" của Activity Monitor. Nhiều agent chạy trên cùng 1 máy sẽ báo cùng 1 số.

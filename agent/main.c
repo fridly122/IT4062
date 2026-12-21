@@ -9,9 +9,11 @@
  *     --allow-exec   cho phép admin chạy lệnh (EXEC); mặc định từ chối (307)
  *     --allow-power  tắt/khởi động lại máy thật; mặc định chỉ giả lập
  *     --no-popup     NOTIFY chỉ in ra terminal, không hiện popup
+ *     --key-file F   file khoá agent (phải giống file của server), mặc định agent.key
+ *                    nếu có. Khoá được gửi trong HELLO để server xác thực agent.
  *
  * Hoạt động:
- *   1. Kết nối server, gửi "HELLO AGENT <hostname> <ip>", chờ "100 OK".
+ *   1. Kết nối server, gửi "HELLO AGENT <hostname> <ip> [<khoá>]", chờ "100 OK".
  *   2. Cứ HEARTBEAT_INTERVAL giây gửi "HEARTBEAT <hostname> cpu=<n> ram=<n>".
  *   3. Nhận "JOB ..." từ server -> thực hiện (agent/jobs.c), trả OUT/END.
  *   4. Server đóng kết nối -> in thông báo và thoát. Ctrl+C -> gửi QUIT rồi thoát.
@@ -29,6 +31,7 @@
 #include <sys/socket.h>
 
 #include "jobs.h"
+#include "keyfile.h"
 #include "sysinfo.h"
 #include "net.h"
 #include "protocol.h"
@@ -45,7 +48,7 @@ static void on_sigint(int sig)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s [--allow-exec] [--allow-power] [--no-popup] "
+    fprintf(stderr, "Usage: %s [--allow-exec] [--allow-power] [--no-popup] [--key-file F] "
                     "<server> <port> [hostname]\n", prog);
     fprintf(stderr, "Vi du: %s 127.0.0.1 %d\n", prog, DEFAULT_PORT);
     fprintf(stderr, "       %s --allow-exec monitor.example.com %d lab1-pc01\n",
@@ -126,8 +129,11 @@ int main(int argc, char *argv[])
     AgentOptions opt = { 0, 0, 1 };
     const char *pos[3];
     int npos = 0;
+    const char *key_file = NULL;        /* NULL = dùng agent.key nếu có */
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--allow-exec") == 0)
+        if (strcmp(argv[i], "--key-file") == 0 && i + 1 < argc)
+            key_file = argv[++i];
+        else if (strcmp(argv[i], "--allow-exec") == 0)
             opt.allow_exec = 1;
         else if (strcmp(argv[i], "--allow-power") == 0)
             opt.allow_power = 1;
@@ -179,10 +185,21 @@ int main(int argc, char *argv[])
     } else
         get_hostname(hostname, sizeof(hostname));
 
+    /* Khoá agent: có --key-file thì file bắt buộc phải có; mặc định agent.key có thể thiếu */
+    char key[MAX_AGENT_KEY] = "";
+    int kr = key_load(key_file ? key_file : "agent.key", key, sizeof(key));
+    if (kr == KEY_INVALID || (kr == KEY_NO_FILE && key_file != NULL)) {
+        fprintf(stderr, "[agent] %s file khoa: %s (can %d-%d ky tu, khong dau cach)\n",
+                kr == KEY_NO_FILE ? "khong mo duoc" : "sai dinh dang",
+                key_file ? key_file : "agent.key", MIN_AGENT_KEY, MAX_AGENT_KEY - 1);
+        return 1;
+    }
+
     printf("[agent] connecting to %s:%ld...\n", server_host, port);
-    printf("[agent] quyen: EXEC %s, POWER %s\n",
+    printf("[agent] quyen: EXEC %s, POWER %s; khoa agent: %s\n",
            opt.allow_exec ? "BAT" : "tat (tra 307)",
-           opt.allow_power ? "THAT" : "gia lap");
+           opt.allow_power ? "THAT" : "gia lap",
+           key[0] ? (key_file ? key_file : "agent.key") : "khong co");
     int fd = tcp_connect(server_host, (int)port);
     if (fd < 0)
         return 1;
@@ -195,13 +212,15 @@ int main(int argc, char *argv[])
     get_local_ip(fd, ip, sizeof(ip));
 
     char line[MAX_LINE];
-    snprintf(line, sizeof(line), "%s %s %s %s", CMD_HELLO, ROLE_AGENT, hostname, ip);
+    int hl = snprintf(line, sizeof(line), "%s %s %s %s", CMD_HELLO, ROLE_AGENT, hostname, ip);
+    printf("[agent] -> %s%s\n", line, key[0] ? " <khoa>" : "");   /* Không in khoá */
+    if (key[0])
+        snprintf(line + hl, sizeof(line) - hl, " %s", key);
     if (send_line(fd, line) < 0) {
         fprintf(stderr, "[agent] gui HELLO that bai\n");
         close(fd);
         return 1;
     }
-    printf("[agent] -> %s\n", line);
 
     int n = recv_line(&conn, line, sizeof(line));
     if (n < 0) {
@@ -212,6 +231,9 @@ int main(int argc, char *argv[])
     printf("[agent] <- %s\n", line);
     if (atoi(line) != RES_OK) {     /* atoi đọc số ở đầu chuỗi, vd "304 ..." -> 304 */
         fprintf(stderr, "[agent] server tu choi dang ky: %s\n", line);
+        if (atoi(line) == RES_WRONG_PASS)
+            fprintf(stderr, "[agent] sai hoac thieu khoa agent: dung --key-file voi file "
+                            "giong agent.key cua server\n");
         close(fd);
         return 1;
     }

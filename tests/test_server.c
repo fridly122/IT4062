@@ -215,6 +215,26 @@ static void test_hello_heartbeat(void)
         all = all && is(req(c, bad[i]), "201 BAD_SYNTAX\r\n");
     CHECK("HEARTBEAT sai dinh dang (7 truong hop) -> 201", all);
 
+    /* Xác thực agent bằng khoá chung (agent.key) */
+    agent_key_set("khoa-bi-mat-01");
+    int k = new_client();
+    CHECK("co khoa agent: HELLO khong gui khoa -> 301",
+          is(req(k, "HELLO AGENT pck 10.0.0.7"), "301 WRONG_PASS\r\n") && clients[k].type == CLIENT_UNKNOWN);
+    CHECK("co khoa agent: HELLO sai khoa -> 301",
+          is(req(k, "HELLO AGENT pck 10.0.0.7 khoa-bi-mat-02"), "301 WRONG_PASS\r\n"));
+    CHECK("co khoa agent: khoa qua ngan -> 301", is(req(k, "HELLO AGENT pck 10.0.0.7 ngan"),
+          "301 WRONG_PASS\r\n"));
+    CHECK("co khoa agent: HELLO thua tham so -> 201",
+          is(req(k, "HELLO AGENT pck 10.0.0.7 khoa-bi-mat-01 x"), "201 BAD_SYNTAX\r\n"));
+    CHECK("co khoa agent: dung khoa -> 100", is(req(k, "HELLO AGENT pck 10.0.0.7 khoa-bi-mat-01"),
+          "100 OK\r\n") && clients[k].type == CLIENT_AGENT && agent_key_required());
+    close_client(k);
+    agent_key_set(NULL);
+    int k2 = new_client();
+    CHECK("tat khoa agent: HELLO co khoa bat ky van -> 100",
+          is(req(k2, "HELLO AGENT pck 10.0.0.7 gi-cung-duoc"), "100 OK\r\n") && !agent_key_required());
+    close_client(k2);
+
     /* Agent ngắt kết nối -> offline, hostname dùng lại được */
     close_client(c);
     CHECK("agent dong ket noi -> offline", !agent_get(agent_find("pc01"))->online);

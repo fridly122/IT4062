@@ -15,6 +15,8 @@
 #define MAX_HOSTNAME        64      /* Hostname tối đa 63 ký tự + '\0' */
 #define MAX_USERNAME        32      /* Username tối đa 31 ký tự + '\0' */
 #define MAX_PASSWORD        32      /* Password tối đa 31 ký tự + '\0' */
+#define MIN_AGENT_KEY       8       /* Khoá agent (agent.key) tối thiểu 8 ký tự */
+#define MAX_AGENT_KEY       64      /* Khoá agent tối đa 63 ký tự + '\0' */
 
 #define DEFAULT_PORT        5500    /* Cổng mặc định của server */
 #define HEARTBEAT_INTERVAL  5       /* Agent gửi HEARTBEAT mỗi 5 giây */
@@ -29,7 +31,7 @@
 /* ==================== Lệnh client -> server ==================== */
 
 /* Agent */
-#define CMD_HELLO           "HELLO"         /* HELLO AGENT <hostname> <ip> */
+#define CMD_HELLO           "HELLO"         /* HELLO AGENT <hostname> <ip> [<khoá>] */
 #define CMD_HEARTBEAT       "HEARTBEAT"     /* HEARTBEAT <hostname> cpu=<n> ram=<n> [mem=<u>/<t>] */
 #define CMD_OUT             "OUT"           /* OUT <job_id> [<1 dòng output>] */
 #define CMD_END             "END"           /* END <job_id> <mã> <TÊN_MÃ> */

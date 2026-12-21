@@ -5,6 +5,9 @@ bin/
 # Log
 *.log
 
+# Khoá bí mật của agent (mỗi phòng lab tự tạo, không commit)
+*.key
+
 # File hệ thống / IDE
 .DS_Store
 .vscode/

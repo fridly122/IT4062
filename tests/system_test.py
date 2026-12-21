@@ -7,6 +7,7 @@ bin/server, bin/agent, bin/admin và kiểm tra hành vi của chúng như ngư�
   - server: sai tham số, file tài khoản lỗi, port đang bị chiếm, đủ 64 kết nối -> 501,
             dòng quá dài -> 202, gửi rác không có "\\r\\n" -> bị ngắt, agent im lặng quá
             15 giây -> offline, Ctrl+C khi còn client -> đóng gọn.
+  - khoá agent (agent.key): server/agent đọc file khoá, agent sai/thiếu khoá bị từ chối.
   - agent : sai tham số, không có server, server từ chối (304) / ngắt khi chờ HELLO,
             server gửi dòng lạ / dòng quá dài / ngắt giữa job (dùng server GIẢ viết bằng Python).
   - admin : điều khiển bằng bàn phím giả (stdin): đủ menu 0-7 và các thông báo lỗi,
@@ -426,6 +427,72 @@ def test_admin_menu(tmp):
         stop(server)
 
 
+# ==================== khoá agent ====================
+
+def test_agent_key(tmp):
+    kdir = os.path.join(tmp, "key")
+    os.makedirs(kdir, exist_ok=True)
+    with open(os.path.join(kdir, "accounts.txt"), "w") as f:
+        f.write("admin 123456\n")
+    with open(os.path.join(kdir, "agent.key"), "w") as f:
+        f.write("khoa-phong-lab-01\n")
+    with open(os.path.join(kdir, "sai.key"), "w") as f:
+        f.write("khoa-khac-hoan-toan\n")
+    with open(os.path.join(kdir, "ngan.key"), "w") as f:
+        f.write("abc\n")
+
+    code, out = run([prog("server"), "--agent-key", "khong_co.key", "5500"], cwd=kdir)
+    check("server: --agent-key file khong ton tai -> dung, ma 1",
+          code == 1 and "khong mo duoc file khoa" in out, out)
+    code, out = run([prog("server"), "--agent-key", "ngan.key", "5500"], cwd=kdir)
+    check("server: khoa qua ngan -> dung, ma 1", code == 1 and "sai dinh dang" in out, out)
+    code, out = run([prog("server"), "5500", "--bay"], cwd=kdir)
+    check("server: tuy chon la -> bao loi, ma 1", code == 1 and "tuy chon khong hop le" in out, out)
+    code, out = run([prog("agent"), "--key-file", "khong_co.key", "127.0.0.1", "1"], cwd=kdir)
+    check("agent: --key-file khong ton tai -> dung, ma 1",
+          code == 1 and "khong mo duoc file khoa" in out, out)
+
+    # Server tự đọc agent.key trong thư mục chạy (không cần cờ)
+    port = free_port()
+    server = subprocess.Popen([prog("server"), str(port)], cwd=kdir,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    wait_port(port)
+    try:
+        c = Conn(port)
+        check("khoa agent: HELLO khong co khoa -> 301 WRONG_PASS",
+              c.req("HELLO AGENT gia01 10.0.0.1") == "301 WRONG_PASS")
+        check("khoa agent: HELLO sai khoa -> 301 WRONG_PASS",
+              c.req("HELLO AGENT gia01 10.0.0.1 khoa-doan-bua") == "301 WRONG_PASS")
+        check("khoa agent: HELLO dung khoa -> 100 OK",
+              c.req("HELLO AGENT gia01 10.0.0.1 khoa-phong-lab-01") == "100 OK")
+        c.close()
+
+        # Agent thật: sai khoá -> thoát, báo rõ; đúng khoá (agent.key cùng thư mục) -> online
+        code, out = run([prog("agent"), "--no-popup", "--key-file", "sai.key", "127.0.0.1",
+                         str(port), "lab-sai"], cwd=kdir)
+        check("agent that sai khoa -> bi tu choi, ma 1, goi y --key-file",
+              code == 1 and "301 WRONG_PASS" in out and "--key-file" in out, out)
+        p = subprocess.Popen([prog("agent"), "--no-popup", "127.0.0.1", str(port), "lab-dung"],
+                             cwd=kdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(1)
+        a = Conn(port)
+        a.req("LOGIN admin 123456")
+        a.send("LIST_AGENTS")
+        _, lines = a.recv_multi()
+        a.close()
+        stop(p)
+        out = p.stdout.read()
+        check("agent that tu doc agent.key -> dang ky thanh cong, khong in khoa ra man hinh",
+              any(l.startswith("lab-dung online") for l in lines) and "khoa-phong-lab-01" not in out
+              and "<khoa>" in out, repr(lines) + out[-300:])
+    finally:
+        stop(server)
+    log = open(os.path.join(kdir, "server.log")).read()
+    check("server.log: ghi agent bi tu choi, KHONG ghi khoa",
+          "rejected: wrong agent key" in log and "rejected: missing agent key" in log and
+          "authentication ON" in log and "khoa-phong-lab-01" not in log and "khoa-doan-bua" not in log)
+
+
 def main():
     for name in ("server", "agent", "admin"):
         if not os.path.exists(prog(name)):
@@ -434,6 +501,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="systest-")
     try:
         test_server_cli(tmp)
+        test_agent_key(tmp)
         test_agent_cli()
         test_admin_cli()
         test_admin_menu(tmp)

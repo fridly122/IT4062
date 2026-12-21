@@ -141,16 +141,25 @@ static int find_agent_slot(int agent_idx)
 
 /* ==================== Xử lý từng lệnh ==================== */
 
-/* HELLO AGENT <hostname> <ip> */
+/* HELLO AGENT <hostname> <ip> [<khoá>] */
 static void cmd_hello(Client *cl, int argc, char *argv[])
 {
-    if (argc != 4 || strcmp(argv[1], ROLE_AGENT) != 0 ||
+    if ((argc != 4 && argc != 5) || strcmp(argv[1], ROLE_AGENT) != 0 ||
         !valid_hostname(argv[2]) || !valid_ip(argv[3])) {
         send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
         return;
     }
     if (cl->type != CLIENT_UNKNOWN) {           /* Đã HELLO hoặc LOGIN rồi */
         send_response(cl, RES_ALREADY_LOGGED_IN, "ALREADY_LOGGED_IN");
+        return;
+    }
+
+    /* Xác thực agent: khoá phải khớp agent.key của server (nếu server có đặt khoá).
+     * Không ghi khoá vào log. */
+    if (!agent_key_check(argc == 5 ? argv[4] : NULL)) {
+        write_log("agent %s from %s:%d rejected: %s agent key", argv[2], cl->ip, cl->port,
+                  argc == 5 ? "wrong" : "missing");
+        send_response(cl, RES_WRONG_PASS, "WRONG_PASS");
         return;
     }
 
@@ -383,6 +392,16 @@ static void cmd_end(Client *cl, int argc, char *argv[])
 
 /* ==================== Hàm chính ==================== */
 
+/* Độ dài phần "HELLO AGENT <hostname> <ip>" (bỏ khoá ở cuối, nếu có) để ghi log */
+static int hello_prefix_len(const char *line)
+{
+    const char *p = line;
+    for (int words = 0; *p; p++)
+        if (*p == ' ' && ++words == 4)
+            break;
+    return (int)(p - line);
+}
+
 int handle_line(Client *cl, const char *line)
 {
     /* Dòng rỗng: bỏ qua, không phản hồi (protocol.md mục 1.1) */
@@ -396,9 +415,11 @@ int handle_line(Client *cl, const char *line)
     cmd[cmd_len] = '\0';
 
     /* Ghi log lệnh nhận được. Không log HEARTBEAT/OUT/END (quá nhiều; kết quả job
-     * được ghi riêng trong jobs.c), và không bao giờ ghi mật khẩu của LOGIN. */
+     * được ghi riêng trong jobs.c), và không bao giờ ghi mật khẩu của LOGIN / khoá của HELLO. */
     if (strcmp(cmd, CMD_LOGIN) == 0)
         write_log("%s:%d -> LOGIN ...", cl->ip, cl->port);
+    else if (strcmp(cmd, CMD_HELLO) == 0)       /* Không ghi khoá agent: chỉ 4 từ đầu */
+        write_log("%s:%d -> %.*s", cl->ip, cl->port, hello_prefix_len(line), line);
     else if (strcmp(cmd, CMD_HEARTBEAT) != 0 && strcmp(cmd, CMD_OUT) != 0 &&
              strcmp(cmd, CMD_END) != 0)
         write_log("%s:%d -> %s", cl->ip, cl->port, line);

@@ -19,8 +19,8 @@ Type=simple
 User=ubuntu
 # server.log được ghi vào thư mục này
 WorkingDirectory=/home/ubuntu/IT4062
-# File tài khoản để NGOÀI repo (mật khẩu riêng, không commit, git pull không bị xung đột)
-ExecStart=/home/ubuntu/IT4062/bin/server 5500 /home/ubuntu/monitor-accounts.txt
+# File tài khoản và khoá agent để NGOÀI repo (bí mật riêng, không commit, git pull không bị xung đột)
+ExecStart=/home/ubuntu/IT4062/bin/server --agent-key /home/ubuntu/monitor-agent.key 5500 /home/ubuntu/monitor-accounts.txt
 # Server bắt SIGINT để đóng các kết nối và file log gọn gàng
 KillSignal=SIGINT
 # Server chết bất thường -> tự chạy lại sau 3 giây

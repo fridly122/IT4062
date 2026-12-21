@@ -18,7 +18,8 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/IT4062
 # --no-popup: máy chủ không có màn hình
-ExecStart=/home/ubuntu/IT4062/bin/agent --no-popup 127.0.0.1 5500 aws-ec2
+# Cùng khoá với server (deploy/aws-setup.md bước 4)
+ExecStart=/home/ubuntu/IT4062/bin/agent --no-popup --key-file /home/ubuntu/monitor-agent.key 127.0.0.1 5500 aws-ec2
 KillSignal=SIGINT
 # Agent thoát khi mất kết nối server (vd server restart) -> luôn chạy lại
 Restart=always
