@@ -188,13 +188,27 @@ static void test_hello_heartbeat(void)
 
     CHECK("HEARTBEAT dung -> khong phan hoi", is(req(c, "HEARTBEAT pc01 cpu=23 ram=100"), ""));
     AgentInfo *a = agent_get(agent_find("pc01"));
-    CHECK("HEARTBEAT luu cpu/ram", a->cpu == 23 && a->ram == 100 && a->has_data);
+    CHECK("HEARTBEAT luu cpu/ram", a->cpu == 23 && a->ram == 100 && a->has_data &&
+          a->mem_total == 0);
+    CHECK("HEARTBEAT co mem=<da dung>/<tong> -> luu MB", is(req(c, "HEARTBEAT pc01 cpu=1 ram=69 mem=11264/16384"),
+          "") && a->mem_used == 11264 && a->mem_total == 16384);
+    CHECK("HEARTBEAT mem=0/1 (bien) hop le", is(req(c, "HEARTBEAT pc01 cpu=1 ram=0 mem=0/1"), "") &&
+          a->mem_used == 0 && a->mem_total == 1);
+    req(c, "HEARTBEAT pc01 cpu=23 ram=100");    /* Không gửi mem= -> xoá số MB cũ */
+    CHECK("HEARTBEAT khong co mem -> mem_total ve 0", a->mem_total == 0);
     CHECK("HEARTBEAT sai hostname -> 303", is(req(c, "HEARTBEAT pc02 cpu=1 ram=1"),
           "303 NOT_REGISTERED\r\n"));
     const char *bad[] = {
         "HEARTBEAT pc01 cpu=101 ram=1", "HEARTBEAT pc01 cpu= ram=1", "HEARTBEAT pc01 cpu=1a ram=1",
         "HEARTBEAT pc01 cpu=0100 ram=1", "HEARTBEAT pc01 mem=1 ram=1", "HEARTBEAT pc01 cpu=1",
         "HEARTBEAT pc01 cpu=1 ram=-1",
+        /* Trường mem= sai: thiếu '/', không phải số, đã dùng > tổng, tổng = 0, quá 9 chữ số,
+         * sai tiền tố, thừa ký tự, thừa tham số */
+        "HEARTBEAT pc01 cpu=1 ram=1 mem=100", "HEARTBEAT pc01 cpu=1 ram=1 mem=a/2",
+        "HEARTBEAT pc01 cpu=1 ram=1 mem=3/2", "HEARTBEAT pc01 cpu=1 ram=1 mem=0/0",
+        "HEARTBEAT pc01 cpu=1 ram=1 mem=1/1234567890", "HEARTBEAT pc01 cpu=1 ram=1 ram=1/2",
+        "HEARTBEAT pc01 cpu=1 ram=1 mem=1/2x", "HEARTBEAT pc01 cpu=1 ram=1 mem=/2",
+        "HEARTBEAT pc01 cpu=1 ram=1 mem=1/2 x",
     };
     int all = 1;
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
@@ -235,7 +249,15 @@ static void test_login_list(void)
     CHECK("LIST: may offline co cpu/ram '-'", strstr(r, "pc01 offline - - 10.0.0.2 ") != NULL);
     CHECK("LIST: may online chua co heartbeat cung '-'", strstr(r, "pc02 online - - 10.0.0.1 ") != NULL);
     req(ag, "HEARTBEAT pc02 cpu=5 ram=6");
-    CHECK("LIST: may online co so lieu", strstr(req(c, "LIST_AGENTS"), "pc02 online 5 6 10.0.0.1 ") != NULL);
+    r = req(c, "LIST_AGENTS");
+    CHECK("LIST: may online co so lieu, khong gui mem -> 2 cot cuoi '-'",
+          strstr(r, "pc02 online 5 6 10.0.0.1 ") != NULL && strstr(r, " - -\r\n") != NULL);
+    req(ag, "HEARTBEAT pc02 cpu=5 ram=69 mem=11264/16384");
+    r = req(c, "LIST_AGENTS");
+    CHECK("LIST: 2 cot cuoi la RAM da dung / tong (MB)",
+          strstr(r, "pc02 online 5 69 10.0.0.1 ") != NULL && strstr(r, " 11264 16384\r\n") != NULL);
+    CHECK("LIST: may offline -> 2 cot mem '-'", strstr(r, "pc01 offline - - 10.0.0.2 ") != NULL &&
+          strstr(strstr(r, "pc01 offline"), " - -\r\n") != NULL);
 
     CHECK("LOGOUT co tham so -> 201", is(req(c, "LOGOUT x"), "201 BAD_SYNTAX\r\n"));
     CHECK("LOGOUT -> 100", is(req(c, "LOGOUT"), "100 OK\r\n"));

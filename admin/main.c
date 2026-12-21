@@ -151,9 +151,9 @@ static void do_list(Conn *c)
         return;
     }
 
-    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s | %-15s | %s\n",
-           "STT", "Hostname", "Trang thai", "CPU", "RAM", "IP", "Lan cuoi");
-    printf("-----+----------------------+------------+-------+-------+"
+    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %s\n",
+           "STT", "Hostname", "Trang thai", "CPU", "RAM", "RAM dung/tong", "IP", "Lan cuoi");
+    printf("-----+----------------------+------------+-------+-------+---------------+"
            "-----------------+---------\n");
 
     for (int i = 0; i < n; i++) {
@@ -161,11 +161,17 @@ static void do_list(Conn *c)
         recv_data_line(c, line, sizeof(line));
 
         char host[MAX_HOSTNAME], status[16], cpu[8], ram[8], ip[48];
-        long seen;
-        /* %63s: đọc tối đa 63 ký tự, vừa mảng host[64] */
-        if (sscanf(line, "%63s %15s %7s %7s %47s %ld",
-                   host, status, cpu, ram, ip, &seen) != 6)
+        long seen, used_mb = 0, total_mb = 0;
+        /* %63s: đọc tối đa 63 ký tự, vừa mảng host[64].
+         * 2 cột cuối (RAM đã dùng / tổng, MB) có thể là "-" hoặc không có (server cũ) */
+        if (sscanf(line, "%63s %15s %7s %7s %47s %ld %ld %ld",
+                   host, status, cpu, ram, ip, &seen, &used_mb, &total_mb) < 6)
             continue;                   /* Dòng sai định dạng: bỏ qua */
+
+        /* RAM đã dùng / tổng, đổi MB -> GB, vd "11.0/16.0 GB" */
+        char mem_s[32] = "-";
+        if (total_mb > 0)
+            snprintf(mem_s, sizeof(mem_s), "%.1f/%.1f GB", used_mb / 1024.0, total_mb / 1024.0);
 
         /* Thêm dấu % cho số liệu (giữ nguyên "-") */
         char cpu_s[12], ram_s[12];
@@ -174,8 +180,8 @@ static void do_list(Conn *c)
 
         if (last_count < MAX_LIST)
             snprintf(last_hosts[last_count++], MAX_HOSTNAME, "%s", host);
-        printf("%-4d | %-20s | %-10s | %-5s | %-5s | %-15s | %lds truoc\n",
-               last_count, host, status, cpu_s, ram_s, ip, seen);
+        printf("%-4d | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %lds truoc\n",
+               last_count, host, status, cpu_s, ram_s, mem_s, ip, seen);
     }
 
     printf("\nTong: %d may\n", n);

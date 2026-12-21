@@ -61,7 +61,7 @@
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
 
   /* ---------- Thống kê ---------- */
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
   .stat { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px; }
   .stat .label { color: var(--muted); font-size: 12px; }
   .stat .value { font-size: 26px; font-weight: 700; margin-top: 2px; }
@@ -87,6 +87,7 @@
   .pc .meta { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; }
   .metric .row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
   .metric .row b { font-variant-numeric: tabular-nums; }
+  .metric .row .sub { color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
   .bar { height: 7px; background: #edf0f5; border-radius: 99px; overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 99px; background: var(--ok); transition: width .4s; }
   .bar i.mid { background: var(--warn); } .bar i.high { background: var(--bad); }
@@ -184,6 +185,7 @@
         <div class="stat"><div class="label">Đang online</div><div class="value ok" id="s-on">0</div></div>
         <div class="stat"><div class="label">Offline</div><div class="value off" id="s-off">0</div></div>
         <div class="stat"><div class="label">CPU trung bình</div><div class="value" id="s-cpu">–</div></div>
+        <div class="stat"><div class="label">RAM đang dùng (máy online)</div><div class="value" id="s-ram">–</div></div>
       </div>
       <div class="toolbar">
         <input id="search" placeholder="Tìm theo tên máy hoặc IP...">
@@ -346,10 +348,18 @@ function setLive(ok, err) {
 
 function level(v) { return v >= 80 ? "high" : v >= 50 ? "mid" : ""; }
 
-function metric(label, v) {
+/* MB -> "11,0 GB" (dưới 1 GB thì hiện MB) */
+function size(mb) {
+  return mb >= 1024 ? (mb / 1024).toLocaleString("vi-VN", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " GB"
+                    : mb + " MB";
+}
+
+/* extra: chữ nhỏ cạnh nhãn, vd "11,0 / 16,0 GB" */
+function metric(label, v, extra) {
   const val = v === null || v === undefined ? "–" : v + "%";
   const w = v === null || v === undefined ? 0 : v;
-  return `<div class="metric"><div class="row"><span>${label}</span><b>${val}</b></div>
+  const sub = extra ? ` <span class="sub">${extra}</span>` : "";
+  return `<div class="metric"><div class="row"><span>${label}${sub}</span><b>${val}</b></div>
           <div class="bar"><i class="${level(w)}" style="width:${w}%"></i></div></div>`;
 }
 
@@ -371,6 +381,12 @@ function render() {
   $("s-off").textContent = all.length - on.length;
   const cpus = on.filter((m) => m.cpu !== null).map((m) => m.cpu);
   $("s-cpu").textContent = cpus.length ? Math.round(cpus.reduce((a, b) => a + b, 0) / cpus.length) + "%" : "–";
+  /* Tổng RAM đã dùng / tổng RAM của các máy online có gửi số MB */
+  const mems = on.filter((m) => m.mem_total);
+  $("s-ram").innerHTML = mems.length
+    ? size(mems.reduce((a, m) => a + m.mem_used, 0)) +
+      ` <span style="font-size:14px;color:var(--muted);font-weight:500">/ ${size(mems.reduce((a, m) => a + m.mem_total, 0))}</span>`
+    : "–";
 
   const q = $("search").value.trim().toLowerCase();
   const list = all
@@ -389,7 +405,7 @@ function render() {
     return `<div class="pc ${off ? "offline" : ""}">
       <div class="top"><span class="name">${h}</span><span class="pill">${m.status}</span></div>
       <div class="meta"><span>${esc(m.ip)}</span><span>${off ? "mất liên lạc " : "cập nhật "}${m.seen}s trước</span></div>
-      ${metric("CPU", m.cpu)}${metric("RAM", m.ram)}${spark(m.hist)}
+      ${metric("CPU", m.cpu)}${metric("RAM", m.ram, m.mem_total ? size(m.mem_used) + " / " + size(m.mem_total) : "")}${spark(m.hist)}
       <div class="actions">
         <button data-a="NOTIFY" data-h="${h}" ${off ? "disabled" : ""}>Thông báo</button>
         <button data-a="PS" data-h="${h}" ${off ? "disabled" : ""}>Tiến trình</button>

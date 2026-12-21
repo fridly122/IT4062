@@ -76,7 +76,7 @@ Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên m
 ```bash
 make            # build cả 4 chương trình vào thư mục bin/
 make server     # chỉ build server (tương tự: make agent, make admin, make web)
-make test       # 5 bộ unit test C (190 test, ~3 giây)
+make test       # 5 bộ unit test C (198 test, ~3 giây)
 make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin, web thật (cần python3, ~1,5 phút)
 make coverage   # đo độ phủ code bằng gcov, yêu cầu >= 90% (~1,5 phút)
 make loadtest   # kiểm thử chịu tải server (~30 giây)
@@ -104,6 +104,7 @@ make clean      # xoá thư mục bin/ và build/
 - `agent`: gửi % CPU và % RAM **thật** của máy. Linux: đọc `/proc/stat`, `/proc/meminfo`.
   macOS (không có `/proc`): hỏi kernel qua API Mach (`host_statistics`); % RAM tính như
   "Memory Used" của Activity Monitor. Nhiều agent chạy trên cùng 1 máy sẽ báo cùng 1 số.
+  Kèm theo số MB RAM đã dùng / tổng, để admin và giao diện web hiện dạng "11,0 / 16,0 GB".
 - `agent` — quyền điều khiển (mặc định an toàn):
   - `--allow-exec`: cho admin chạy lệnh (`EXEC`). Không có cờ → trả `307 FORBIDDEN`.
     Lệnh chạy bằng `/bin/sh -c`, tối đa 5 giây (quá thì bị kill), tối đa 200 dòng output.
@@ -131,9 +132,9 @@ Chi tiết và kết quả đo: [docs/kiem-thu.md](docs/kiem-thu.md).
 
 | Lệnh | Kết quả (macOS, M1) |
 |------|---------------------|
-| `make test` | 190/190 PASS |
-| `make itest` | 139/139 PASS |
-| `make coverage` | Unit test 96,7% (các module) · Tổng 95,2% (toàn bộ code) |
+| `make test` | 198/198 PASS |
+| `make itest` | 140/140 PASS |
+| `make coverage` | Unit test 96,8% (các module) · Tổng 95,3% (toàn bộ code) |
 | `make loadtest` | 13/13 PASS: 64 kết nối cùng lúc, ~16.000 lệnh admin/giây, p99 < 0,5 ms, không rò rỉ RAM |
 
 ## Kiểm thử thủ công

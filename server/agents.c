@@ -58,11 +58,13 @@ AgentInfo *agent_get(int idx)
     return &agents[idx];
 }
 
-void agent_heartbeat(int idx, int cpu, int ram)
+void agent_heartbeat(int idx, int cpu, int ram, long mem_used, long mem_total)
 {
     AgentInfo *a = &agents[idx];
     a->cpu = cpu;
     a->ram = ram;
+    a->mem_used = mem_used;
+    a->mem_total = mem_total;
     a->has_data = 1;
     a->last_heartbeat = time(NULL);
 }
@@ -90,7 +92,8 @@ void agent_send_list(int fd)
         return;     /* Admin vừa ngắt: select() sẽ phát hiện ở vòng sau */
 
     /* Sau đó đúng n dòng, mỗi dòng 1 máy:
-     * "<hostname> <status> <cpu> <ram> <ip> <last_seen>" */
+     * "<hostname> <status> <cpu> <ram> <ip> <last_seen> <mem_used> <mem_total>"
+     * (2 cột cuối thêm sau: client cũ chỉ đọc 6 cột đầu vẫn chạy đúng) */
     time_t now = time(NULL);
     for (int i = 0; i < MAX_AGENTS; i++) {
         AgentInfo *a = &agents[i];
@@ -99,13 +102,18 @@ void agent_send_list(int fd)
 
         /* Chưa có số liệu (offline hoặc chưa gửi heartbeat nào) thì dùng "-" */
         char cpu[12] = "-", ram[12] = "-";     /* 12: đủ cho mọi số int */
+        char used[24] = "-", total[24] = "-";
         if (a->online && a->has_data) {
             snprintf(cpu, sizeof(cpu), "%d", a->cpu);
             snprintf(ram, sizeof(ram), "%d", a->ram);
+            if (a->mem_total > 0) {
+                snprintf(used, sizeof(used), "%ld", a->mem_used);
+                snprintf(total, sizeof(total), "%ld", a->mem_total);
+            }
         }
-        snprintf(line, sizeof(line), "%s %s %s %s %s %ld",
+        snprintf(line, sizeof(line), "%s %s %s %s %s %ld %s %s",
                  a->hostname, a->online ? STATUS_ONLINE : STATUS_OFFLINE,
-                 cpu, ram, a->ip, (long)(now - a->last_heartbeat));
+                 cpu, ram, a->ip, (long)(now - a->last_heartbeat), used, total);
         if (send_line(fd, line) < 0)
             return;
     }

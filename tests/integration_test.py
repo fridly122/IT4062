@@ -112,8 +112,10 @@ class FakeAgent(Conn):
         self.hostname = hostname
         self.hello_reply = self.req("HELLO AGENT %s 10.0.0.%d" % (hostname, len(hostname)))
 
-    def heartbeat(self, cpu, ram):
-        self.send("HEARTBEAT %s cpu=%d ram=%d" % (self.hostname, cpu, ram))
+    def heartbeat(self, cpu, ram, mem=None):
+        """mem: (MB đã dùng, MB tổng) cho trường tuỳ chọn mem=, hoặc None"""
+        extra = " mem=%d/%d" % mem if mem else ""
+        self.send("HEARTBEAT %s cpu=%d ram=%d%s" % (self.hostname, cpu, ram, extra))
 
     def get_job(self):
         """Đọc 1 dòng JOB, trả (id, phần còn lại sau id) hoặc (None, dòng)."""
@@ -273,7 +275,7 @@ def run_tests(port):
     # ---------- Lệnh cơ bản ----------
     pc01 = FakeAgent(port, "pc01")
     check("HELLO -> 100 OK", pc01.hello_reply == "100 OK", repr(pc01.hello_reply))
-    pc01.heartbeat(23, 61)
+    pc01.heartbeat(23, 61, mem=(10000, 16384))
     pc02 = FakeAgent(port, "pc02")
     pc02.req("QUIT")                                  # pc02 thành offline
     pc02.close()
@@ -289,8 +291,10 @@ def run_tests(port):
     rows = {l.split(" ")[0]: l.split(" ") for l in lines if l}
     check("dong LIST: pc01 online 23 61 <ip> <giay>",
           rows.get("pc01", [])[:5] == ["pc01", "online", "23", "61", "10.0.0.4"], repr(rows.get("pc01")))
-    check("dong LIST: pc02 offline - -", rows.get("pc02", [])[:4] == ["pc02", "offline", "-", "-"],
-          repr(rows.get("pc02")))
+    check("dong LIST: 2 cot cuoi RAM da dung / tong (MB)",
+          rows.get("pc01", [])[6:] == ["10000", "16384"], repr(rows.get("pc01")))
+    check("dong LIST: pc02 offline - -, mem - -", rows.get("pc02", [])[:4] == ["pc02", "offline", "-", "-"]
+          and rows.get("pc02", [])[6:] == ["-", "-"], repr(rows.get("pc02")))
     check("LIST_AGENTS co tham so thua -> 201", a.req("LIST_AGENTS x") == "201 BAD_SYNTAX")
 
     # ---------- Lỗi chung của lệnh điều khiển ----------

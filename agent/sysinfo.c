@@ -45,6 +45,20 @@ int ram_from_bytes(long long used, long long total)
     return clamp_percent(used * 100 / total);
 }
 
+int mem_from_bytes(long long used, long long total, MemInfo *mem)
+{
+    int pct = ram_from_bytes(used, total);
+    if (pct >= 0 && mem != NULL) {
+        if (used < 0)
+            used = 0;
+        if (used > total)
+            used = total;
+        mem->used_mb = used / (1024 * 1024);
+        mem->total_mb = total / (1024 * 1024);
+    }
+    return pct;
+}
+
 /*
  * % CPU đang dùng, đọc từ dòng đầu của /proc/stat (chỉ có trên Linux):
  *     cpu  user nice system idle iowait irq softirq steal ...
@@ -78,6 +92,11 @@ int sysinfo_cpu_percent(const char *path, CpuSample *prev)
  */
 int sysinfo_ram_percent(const char *path)
 {
+    return sysinfo_mem_file(path, NULL);
+}
+
+int sysinfo_mem_file(const char *path, MemInfo *mem)
+{
     FILE *f = fopen(path, "r");
     if (f == NULL)
         return -1;
@@ -95,7 +114,7 @@ int sysinfo_ram_percent(const char *path)
 
     if (total <= 0 || avail < 0)
         return -1;
-    return ram_from_bytes(total - avail, total);
+    return mem_from_bytes((total - avail) * 1024, total * 1024, mem);    /* kB -> byte */
 }
 
 #ifdef __APPLE__
@@ -121,7 +140,7 @@ static int mac_cpu(CpuSample *prev)
  *   used = App Memory (internal - purgeable) + Wired + Compressed   (số trang x kích thước trang)
  * Tổng RAM lấy bằng sysctl hw.memsize.
  */
-static int mac_ram(void)
+static int mac_ram(MemInfo *mem)
 {
     vm_statistics64_data_t vm;
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
@@ -134,7 +153,7 @@ static int mac_ram(void)
         return -1;
     long long pages = (long long)vm.internal_page_count - vm.purgeable_count +
                       vm.wire_count + vm.compressor_page_count;
-    return ram_from_bytes(pages * (long long)vm_kernel_page_size, total);
+    return mem_from_bytes(pages * (long long)vm_kernel_page_size, total, mem);
 }
 #endif
 
@@ -147,12 +166,17 @@ int sysinfo_cpu(CpuSample *prev)
 #endif
 }
 
-int sysinfo_ram(void)
+int sysinfo_mem(MemInfo *mem)
 {
 #ifdef __APPLE__
-    return mac_ram();
+    return mac_ram(mem);
 #else
-    return sysinfo_ram_percent(PROC_MEMINFO);
+    return sysinfo_mem_file(PROC_MEMINFO, mem);
 #endif
+}
+
+int sysinfo_ram(void)
+{
+    return sysinfo_mem(NULL);
 }
 

@@ -101,7 +101,8 @@ static int send_heartbeat(int fd, const char *hostname)
 {
     static CpuSample prev = { 0, 0 };   /* Lần đọc CPU trước (giữ giữa các lần gọi) */
     int cpu = sysinfo_cpu(&prev);       /* Linux: /proc, macOS: API Mach */
-    int ram = sysinfo_ram();
+    MemInfo mem = { 0, 0 };
+    int ram = sysinfo_mem(&mem);        /* % RAM, kèm MB đã dùng / tổng */
 
     /* Hệ điều hành khác không đọc được: gửi 0 (giao thức bắt buộc có số) */
     if (cpu < 0)
@@ -110,7 +111,9 @@ static int send_heartbeat(int fd, const char *hostname)
         ram = 0;
 
     char line[MAX_LINE];
-    snprintf(line, sizeof(line), "%s %s cpu=%d ram=%d", CMD_HEARTBEAT, hostname, cpu, ram);
+    int n = snprintf(line, sizeof(line), "%s %s cpu=%d ram=%d", CMD_HEARTBEAT, hostname, cpu, ram);
+    if (mem.total_mb > 0)               /* Trường tuỳ chọn: RAM đã dùng / tổng (MB) */
+        snprintf(line + n, sizeof(line) - n, " mem=%lld/%lld", mem.used_mb, mem.total_mb);
     if (send_line(fd, line) < 0)
         return -1;
     printf("[agent] -> %s\n", line);

@@ -258,13 +258,15 @@ static int api_logout(int fd, const HttpRequest *req)
     return 200;
 }
 
-/* Mỗi dòng LIST "<host> <status> <cpu> <ram> <ip> <last_seen>" -> 1 object JSON */
+/* Mỗi dòng LIST "<host> <status> <cpu> <ram> <ip> <last_seen> [<mem_used> <mem_total>]"
+ * -> 1 object JSON. mem_used/mem_total (MB) = null nếu là "-" hoặc không có */
 static void list_line_to_json(const char *line, void *ctx)
 {
     Buf *b = ctx;
     char host[MAX_HOSTNAME], status[16], cpu[8], ram[8], ip[48];
-    long seen;
-    if (sscanf(line, "%63s %15s %7s %7s %47s %ld", host, status, cpu, ram, ip, &seen) != 6)
+    long seen, used = 0, total = 0;
+    if (sscanf(line, "%63s %15s %7s %7s %47s %ld %ld %ld", host, status, cpu, ram, ip, &seen,
+               &used, &total) < 6)
         return;
     if (b->data[b->len - 1] == '}')
         buf_append(b, ",");
@@ -275,7 +277,11 @@ static void list_line_to_json(const char *line, void *ctx)
     buf_printf(b, ",\"cpu\":%s,\"ram\":%s,\"ip\":",
                strcmp(cpu, "-") == 0 ? "null" : cpu, strcmp(ram, "-") == 0 ? "null" : ram);
     buf_json_str(b, ip);
-    buf_printf(b, ",\"seen\":%ld}", seen);
+    buf_printf(b, ",\"seen\":%ld,", seen);
+    if (total > 0)
+        buf_printf(b, "\"mem_used\":%ld,\"mem_total\":%ld}", used, total);
+    else
+        buf_append(b, "\"mem_used\":null,\"mem_total\":null}");
 }
 
 static int api_agents(int fd, const HttpRequest *req)

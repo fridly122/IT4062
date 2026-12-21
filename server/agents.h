@@ -24,6 +24,8 @@ typedef struct {
     int    has_data;                /* 1 = đã nhận ít nhất 1 heartbeat */
     int    cpu;                     /* % CPU trong heartbeat gần nhất */
     int    ram;                     /* % RAM trong heartbeat gần nhất */
+    long   mem_used;                /* RAM đã dùng (MB); 0 = agent không gửi (trường tuỳ chọn) */
+    long   mem_total;               /* Tổng RAM (MB); 0 = không biết */
     time_t last_heartbeat;          /* Thời điểm HELLO/HEARTBEAT gần nhất */
 } AgentInfo;
 
@@ -37,14 +39,15 @@ int agent_register(const char *hostname, const char *ip);
 /* Lấy con trỏ tới máy thứ idx */
 AgentInfo *agent_get(int idx);
 
-/* Ghi nhận 1 heartbeat */
-void agent_heartbeat(int idx, int cpu, int ram);
+/* Ghi nhận 1 heartbeat. mem_used/mem_total (MB) = 0 nếu agent không gửi "mem=" */
+void agent_heartbeat(int idx, int cpu, int ram, long mem_used, long mem_total);
 
 /* Chuyển máy sang offline và ghi log lý do */
 void agent_set_offline(int idx, const char *reason);
 
 /* Gửi phản hồi LIST_AGENTS (nhiều dòng) tới socket fd:
- * "120 LIST <n>" rồi n dòng "<hostname> <status> <cpu> <ram> <ip> <last_seen>" */
+ * "120 LIST <n>" rồi n dòng
+ * "<hostname> <status> <cpu> <ram> <ip> <last_seen> <mem_used> <mem_total>" */
 void agent_send_list(int fd);
 
 #endif /* AGENTS_H */

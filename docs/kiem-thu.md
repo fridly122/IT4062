@@ -4,9 +4,9 @@
 
 | Lệnh | Nội dung | Thời gian | Kết quả |
 |------|----------|-----------|:-------:|
-| `make test` | 5 bộ unit test C, **190 test** | ~3 giây | 190/190 PASS |
-| `make itest` | Kiểm thử tích hợp (55) + hệ thống (47) + giao diện web (37) | ~1,5 phút | 139/139 PASS |
-| `make coverage` | Đo độ phủ code bằng gcov | ~2 phút | Unit **96,7%**, tổng **95,2%** |
+| `make test` | 5 bộ unit test C, **198 test** | ~3 giây | 198/198 PASS |
+| `make itest` | Kiểm thử tích hợp (56) + hệ thống (47) + giao diện web (37) | ~1,5 phút | 140/140 PASS |
+| `make coverage` | Đo độ phủ code bằng gcov | ~2 phút | Unit **96,8%**, tổng **95,3%** |
 | `make loadtest` | Kiểm thử chịu tải, 5 kịch bản | ~30 giây | 13/13 PASS |
 
 ---
@@ -20,9 +20,9 @@ khác 0 nếu có test FAIL. Hàm dùng chung ở `tests/test_util.h` (`CHECK`, 
 |-----------|----------|:-------:|----------|
 | `tests/test_stream.c` | `common/stream.c` | 6 | `socketpair()`: dòng trọn vẹn, bị cắt, dính nhau, cắt giữa `\r\n`, quá dài, đóng kết nối |
 | `tests/test_common.c` | `common/log.c`, `common/net.c`, lỗi của `stream.c` | 15 | Ghi log ra file tạm rồi đọc lại; `tcp_connect` bằng IP / `localhost` / port đóng / tên miền không tồn tại; buffer đầy, dòng đúng bằng `MAX_LINE` |
-| `tests/test_server.c` | `server/handler.c`, `jobs.c`, `agents.c`, `accounts.c` | 95 | Tự tạo mảng `clients[]` (không chạy `main.c`), mỗi client là 1 `socketpair`; gọi thẳng `handle_line()` rồi so khớp **từng byte** server gửi về. Đủ mọi mã lỗi 200–502, job: OUT/END sai, của agent khác, cắt 200 dòng, agent ngắt, admin thoát, timeout, bảng job đầy, bảng máy đầy |
+| `tests/test_server.c` | `server/handler.c`, `jobs.c`, `agents.c`, `accounts.c` | 100 | Tự tạo mảng `clients[]` (không chạy `main.c`), mỗi client là 1 `socketpair`; gọi thẳng `handle_line()` rồi so khớp **từng byte** server gửi về. Đủ mọi mã lỗi 200–502, job: OUT/END sai, của agent khác, cắt 200 dòng, agent ngắt, admin thoát, timeout, bảng job đầy, bảng máy đầy |
 | `tests/test_web.c` | `web/http.c`, `web/upstream.c` | 29 | Gửi request HTTP qua `socketpair`: GET/POST, cookie, body chia nhiều lần, 9 kiểu request sai/quá dài/đóng giữa chừng; giải mã form (`+`, `%XX`, UTF-8); escape JSON; mã trạng thái; kết nối tới server (phản hồi nhiều dòng, mất kết nối giữa chừng, LOGIN đúng/sai qua 1 server giả chạy ở tiến trình con) |
-| `tests/test_agent.c` | `agent/jobs.c`, `agent/sysinfo.c` | 45 | `#include` thẳng file `.c` để test cả hàm `static`; file `/proc/stat`, `/proc/meminfo` **giả** (test được phần Linux trên macOS); phần tính % dùng chung với số cố định; đọc CPU/RAM thật của máy chạy test (Linux hoặc macOS); `EXEC_TIMEOUT` đổi thành 1 giây cho nhanh |
+| `tests/test_agent.c` | `agent/jobs.c`, `agent/sysinfo.c` | 48 | `#include` thẳng file `.c` để test cả hàm `static`; file `/proc/stat`, `/proc/meminfo` **giả** (test được phần Linux trên macOS); phần tính % dùng chung với số cố định; đọc CPU/RAM thật của máy chạy test (Linux hoặc macOS); `EXEC_TIMEOUT` đổi thành 1 giây cho nhanh |
 
 **An toàn khi test `POWER --allow-power`:** test tạo thư mục tạm chứa chương trình `shutdown`, `ps`,
 `head` **giả** (script `exit 0` / `exit 1`) và đặt `PATH` chỉ gồm thư mục đó. Lệnh `shutdown`
@@ -30,7 +30,7 @@ thật không bao giờ được gọi.
 
 ## 2. Kiểm thử tích hợp và hệ thống (`make itest`)
 
-- `tests/integration_test.py` (55 test): kiểm tra **giao thức** của server bằng agent/admin giả
+- `tests/integration_test.py` (56 test): kiểm tra **giao thức** của server bằng agent/admin giả
   viết bằng Python, và 2 agent **thật** thực hiện job (NOTIFY, PS, POWER, EXEC, kill sau 5 giây...).
 - `tests/system_test.py` (47 test): chạy thật 3 chương trình như người dùng:
   - **server:** sai tham số; file tài khoản lỗi; port đang bị chiếm; đủ 64 kết nối thì trả 501;
@@ -69,19 +69,19 @@ Hai chi tiết kỹ thuật:
 | `common/net.c` | 26 | 25 | 96,2% | 96,2% |
 | `common/stream.c` | 73 | 72 | 98,6% | 98,6% |
 | `server/accounts.c` | 47 | 47 | 100,0% | 100,0% |
-| `server/agents.c` | 70 | 69 | 98,6% | 98,6% |
-| `server/handler.c` | 271 | 268 | 98,9% | 98,9% |
+| `server/agents.c` | 77 | 76 | 98,7% | 98,7% |
+| `server/handler.c` | 293 | 290 | 99,0% | 99,0% |
 | `server/jobs.c` | 90 | 87 | 96,7% | 96,7% |
 | `agent/jobs.c` | 244 | 228 | 93,4% | 93,4% |
-| `agent/sysinfo.c` | 69 | 66 | 95,7% | 95,7% |
+| `agent/sysinfo.c` | 84 | 81 | 96,4% | 96,4% |
 | `web/http.c` | 188 | 181 | 95,7% | 96,3% |
 | `web/upstream.c` | 49 | 48 | 95,9% | 98,0% |
-| **Các module (unit test)** | **1155** | **1117** | **96,7%** | |
+| **Các module (unit test)** | **1199** | **1161** | **96,8%** | |
 | `server/main.c` | 164 | 152 | — | 92,7% |
-| `agent/main.c` | 164 | 146 | — | 89,0% |
-| `admin/main.c` | 249 | 235 | — | 94,4% |
-| `web/main.c` | 345 | 325 | — | 94,2% |
-| **Toàn bộ project** | **2077** | **1977** | | **95,2%** |
+| `agent/main.c` | 167 | 149 | — | 89,2% |
+| `admin/main.c` | 253 | 239 | — | 94,5% |
+| `web/main.c` | 350 | 330 | — | 94,3% |
+| **Toàn bộ project** | **2133** | **2033** | | **95,3%** |
 
 - "Unit test" tính trên các module, **không gồm 4 file `main.c`**: đó là vòng lặp chính và menu
   tương tác, được kiểm thử bằng kiểm thử hệ thống.

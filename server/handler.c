@@ -170,12 +170,43 @@ static void cmd_hello(Client *cl, int argc, char *argv[])
     send_response(cl, RES_OK, "OK");
 }
 
-/* HEARTBEAT <hostname> cpu=<n> ram=<n> — thành công thì KHÔNG phản hồi */
+/* Đọc 1 số nguyên dương gồm 1..9 chữ số (tối đa ~953 TB khi tính bằng MB).
+ * Trả con trỏ ngay sau số, hoặc NULL nếu sai. */
+static const char *parse_mb(const char *s, long *value)
+{
+    const char *p = s;
+    while (isdigit((unsigned char)*p))
+        p++;
+    if (p == s || p - s > 9)
+        return NULL;
+    *value = atol(s);
+    return p;
+}
+
+/* Đọc trường tuỳ chọn "mem=<đã dùng MB>/<tổng MB>", vd "mem=11200/16384".
+ * Yêu cầu tổng >= 1 và đã dùng <= tổng. Trả 0 nếu ok, -1 nếu sai. */
+static int parse_mem(const char *s, long *used, long *total)
+{
+    if (strncmp(s, "mem=", 4) != 0)
+        return -1;
+    const char *p = parse_mb(s + 4, used);
+    if (p == NULL || *p != '/')
+        return -1;
+    p = parse_mb(p + 1, total);
+    if (p == NULL || *p != '\0' || *total < 1 || *used > *total)
+        return -1;
+    return 0;
+}
+
+/* HEARTBEAT <hostname> cpu=<n> ram=<n> [mem=<used>/<total>]
+ * — thành công thì KHÔNG phản hồi */
 static void cmd_heartbeat(Client *cl, int argc, char *argv[])
 {
     int cpu, ram;
-    if (argc != 4 || parse_percent(argv[2], "cpu=", &cpu) < 0 ||
-        parse_percent(argv[3], "ram=", &ram) < 0) {
+    long mem_used = 0, mem_total = 0;       /* 0 = agent không gửi mem= */
+    if ((argc != 4 && argc != 5) || parse_percent(argv[2], "cpu=", &cpu) < 0 ||
+        parse_percent(argv[3], "ram=", &ram) < 0 ||
+        (argc == 5 && parse_mem(argv[4], &mem_used, &mem_total) < 0)) {
         send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
         return;
     }
@@ -184,7 +215,7 @@ static void cmd_heartbeat(Client *cl, int argc, char *argv[])
         send_response(cl, RES_NOT_REGISTERED, "NOT_REGISTERED");
         return;
     }
-    agent_heartbeat(cl->agent_idx, cpu, ram);
+    agent_heartbeat(cl->agent_idx, cpu, ram, mem_used, mem_total);
 }
 
 /* LOGIN <username> <password> */

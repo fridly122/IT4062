@@ -66,6 +66,7 @@ Dạng nhiều dòng:  MÃ_SỐ TÊN_MÃ <n>\r\n
 | `<ip>`       | Địa chỉ IPv4 dạng chấm, vd `192.168.1.10`                   |
 | `cpu=<n>`    | Số nguyên 0–100 (phần trăm CPU đang dùng)                   |
 | `ram=<n>`    | Số nguyên 0–100 (phần trăm RAM đang dùng)                   |
+| `mem=<u>/<t>` | (Tuỳ chọn) RAM đã dùng / tổng RAM, đơn vị MB: số nguyên 1–9 chữ số, `<t>` ≥ 1, `<u>` ≤ `<t>` |
 | `<username>` | 1–31 ký tự, không có dấu cách (`MAX_USERNAME`)              |
 | `<password>` | 1–31 ký tự, không có dấu cách (`MAX_PASSWORD`)              |
 | `<job_id>`   | Số nguyên dương do server cấp                               |
@@ -158,8 +159,10 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
 ### 3.2. `HEARTBEAT` — agent báo còn sống
 
 - **Ai gửi:** agent, định kỳ mỗi `HEARTBEAT_INTERVAL` = 5 giây sau khi `HELLO` thành công.
-- **Cú pháp:** `HEARTBEAT <hostname> cpu=<n> ram=<n>`
-- **Ý nghĩa:** cập nhật % CPU, % RAM và thời điểm nhận heartbeat cuối cùng của máy.
+- **Cú pháp:** `HEARTBEAT <hostname> cpu=<n> ram=<n> [mem=<đã dùng MB>/<tổng MB>]`
+- **Ý nghĩa:** cập nhật % CPU, % RAM, (tuỳ chọn) dung lượng RAM đã dùng / tổng và thời điểm
+  nhận heartbeat cuối cùng của máy. Trường `mem=` được thêm sau: agent không gửi thì server
+  coi như không biết dung lượng (cột tương ứng trong `LIST_AGENTS` là `-`).
   Máy chuyển sang `offline` (vẫn giữ trong danh sách) khi:
   - kết nối bị đóng (agent gửi `QUIT`, tắt đột ngột, mất mạng được TCP phát hiện), hoặc
   - quá `AGENT_TIMEOUT` = 15 giây (tức lỡ 3 heartbeat liên tiếp) không nhận được heartbeat.
@@ -167,13 +170,15 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
   Server kiểm tra timeout ít nhất 1 lần/giây (timeout 1 giây của `select()`).
 - **Phản hồi:**
   - Thành công: **không có phản hồi**
-  - `201 BAD_SYNTAX` — sai số tham số, thiếu tiền tố `cpu=`/`ram=` hoặc sai thứ tự, giá trị
-    không phải số nguyên 0–100
+  - `201 BAD_SYNTAX` — sai số tham số, thiếu tiền tố `cpu=`/`ram=`/`mem=` hoặc sai thứ tự,
+    giá trị không phải số nguyên 0–100, `mem=` sai định dạng hoặc đã dùng > tổng
   - `303 NOT_REGISTERED` — kết nối chưa `HELLO`, hoặc `<hostname>` khác hostname đã đăng ký
 - **Ví dụ:**
   ```
   C: HEARTBEAT lab1-pc01 cpu=23 ram=61
      (server không trả lời)
+  C: HEARTBEAT lab1-pc01 cpu=23 ram=69 mem=11264/16384
+     (server không trả lời; máy dùng 11 GB / 16 GB)
   C: HEARTBEAT lab1-pc01 cpu=150 ram=61
   S: 201 BAD_SYNTAX
   ```
@@ -223,13 +228,16 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
 - **Phản hồi:**
   - `120 LIST <n>` rồi **đúng `<n>` dòng**, mỗi dòng 1 máy:
     ```
-    <hostname> <status> <cpu> <ram> <ip> <last_seen>
+    <hostname> <status> <cpu> <ram> <ip> <last_seen> <mem_used> <mem_total>
     ```
     - `<status>`: `online` hoặc `offline`
     - `<cpu>`, `<ram>`: % của heartbeat gần nhất. Dùng `-` khi máy `offline`,
       hoặc khi máy `online` nhưng chưa gửi heartbeat nào.
     - `<ip>`: IP agent khai báo trong `HELLO`
     - `<last_seen>`: số giây kể từ `HELLO`/`HEARTBEAT` gần nhất
+    - `<mem_used>`, `<mem_total>`: RAM đã dùng / tổng (MB) từ trường `mem=` của heartbeat gần
+      nhất. Dùng `-` khi `<cpu>` là `-` hoặc agent không gửi `mem=`. Hai cột này thêm sau ở
+      cuối dòng, nên client cũ chỉ đọc 6 cột đầu vẫn chạy đúng.
     - `<n>` có thể bằng 0
   - `201 BAD_SYNTAX` — có tham số thừa
   - `300 NOT_LOGGED_IN` — chưa đăng nhập
@@ -237,8 +245,8 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
   ```
   C: LIST_AGENTS
   S: 120 LIST 2
-  S: lab1-pc01 online 23 61 192.168.1.11 2
-  S: lab1-pc02 offline - - 192.168.1.12 47
+  S: lab1-pc01 online 23 69 192.168.1.11 2 11264 16384
+  S: lab1-pc02 offline - - 192.168.1.12 47 - -
   ```
 
 ### 3.6. `QUIT` — đóng kết nối

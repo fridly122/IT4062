@@ -282,7 +282,7 @@ class AutoAgent(threading.Thread):
     def __init__(self, port, hostname):
         super().__init__(daemon=True)
         self.a = FakeAgent(port, hostname)
-        self.a.heartbeat(12, 34)
+        self.a.heartbeat(12, 34, mem=(5570, 16384))     # 5,4 / 16,0 GB
         self.start()
 
     def run(self):
@@ -382,6 +382,7 @@ def test_admin_menu(tmp):
         ])
         check("admin: bang danh sach co STT, %, offline '-'",
               "pc01" in out and "12%" in out and "34%" in out and "| offline" in out and
+              "5.4/16.0 GB" in out and "RAM dung/tong" in out and
               "Tong: 2 may" in out, out[-600:])
         check("admin: STT ngoai khoang, hostname sai, noi dung rong",
               "STT phai tu 1 den 2" in out and "Hostname khong hop le" in out and

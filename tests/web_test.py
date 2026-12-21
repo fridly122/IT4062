@@ -143,7 +143,8 @@ def test_web(tmp):
         check("/api/agents: JSON danh sach may, so lieu dung",
               st == 200 and ag.get("pc01", {}).get("cpu") == 12 and ag["pc01"]["ram"] == 34 and
               ag["pc01"]["status"] == "online" and ag.get("pc02", {}).get("status") == "offline" and
-              ag["pc02"]["cpu"] is None, r)
+              ag["pc02"]["cpu"] is None and ag["pc01"]["mem_used"] == 5570 and
+              ag["pc01"]["mem_total"] == 16384 and ag["pc02"]["mem_total"] is None, r)
 
         st, r = b.job("NOTIFY", "pc01", "Xin chào\tcả lớp")
         check("NOTIFY: 130 + noi dung UTF-8, tab -> dau cach",
