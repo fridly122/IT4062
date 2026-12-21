@@ -11,7 +11,7 @@ Bài tập lớn môn **Lập trình mạng (IT4062)** — lớp Sáng T3, Đạ
 
 ## Mô tả
 
-Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua TCP:
+Hệ thống gồm 4 chương trình viết bằng C, giao tiếp với nhau qua TCP:
 
 - **agent**: chạy trên từng máy trong phòng lab, thu thập và gửi thông tin máy
   (tên máy, trạng thái, ...) định kỳ về server.
@@ -19,6 +19,8 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
   và admin, lưu trạng thái các máy và chuyển tiếp lệnh điều khiển.
 - **admin**: client dòng lệnh cho quản trị viên, dùng để xem danh sách / trạng thái
   các máy và gửi lệnh điều khiển tới máy.
+- **web**: giao diện web cho quản trị viên (dashboard trên trình duyệt). Là 1 HTTP server
+  nhỏ tự viết bằng socket + pthread, đóng vai 1 admin của server (dùng đúng giao thức trên).
 
 ## Kiến trúc
 
@@ -29,9 +31,9 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
                  |   TCP    +----------+   TCP    +---------+
   +---------+    +--------->|          |<---------|  admin  |
   | agent 2 |-------------->|  server  |          +---------+
-  +---------+    +--------->|          |
-                 |          +----------+
-  +---------+    |
+  +---------+    +--------->|          |   TCP    +---------+   HTTP   +------------+
+                 |          +----------+<---------|   web   |<---------| trình duyệt|
+  +---------+    |                                +---------+          +------------+
   | agent N |----+
   +---------+
 ```
@@ -53,6 +55,11 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 │   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC (fork + pipe, timeout 5s)
 ├── admin/      # Mã nguồn admin
 │   └── main.c
+├── web/        # Giao diện web (bin/web)
+│   ├── main.c      # HTTP server (thread mỗi kết nối), phiên đăng nhập, các API JSON
+│   ├── http.c      # Đọc request HTTP, form, trả response, ghép JSON
+│   ├── upstream.c  # Kết nối tới server giám sát (LOGIN, LIST_AGENTS, lệnh điều khiển)
+│   └── index.html  # Trang dashboard (HTML/CSS/JavaScript thuần, không thư viện ngoài)
 ├── tests/      # Unit test C, kiểm thử tích hợp/hệ thống, coverage, load test (Python)
 ├── docs/       # Tài liệu (thiết kế giao thức, báo cáo)
 ├── deploy/     # Deploy server lên AWS EC2 (hướng dẫn + file systemd)
@@ -67,10 +74,10 @@ Hệ thống gồm 3 chương trình viết bằng C, giao tiếp với nhau qua
 Yêu cầu: `gcc` (hoặc clang trên macOS) và `make`. Chạy được trên macOS và Linux.
 
 ```bash
-make            # build cả 3 chương trình vào thư mục bin/
-make server     # chỉ build server (tương tự: make agent, make admin)
-make test       # 4 bộ unit test C (156 test, ~3 giây)
-make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin thật (cần python3, ~1 phút)
+make            # build cả 4 chương trình vào thư mục bin/
+make server     # chỉ build server (tương tự: make agent, make admin, make web)
+make test       # 5 bộ unit test C (185 test, ~3 giây)
+make itest      # kiểm thử tích hợp + hệ thống: server, agent, admin, web thật (cần python3, ~1,5 phút)
 make coverage   # đo độ phủ code bằng gcov, yêu cầu >= 90% (~1,5 phút)
 make loadtest   # kiểm thử chịu tải server (~30 giây)
 make clean      # xoá thư mục bin/ và build/
@@ -83,6 +90,7 @@ make clean      # xoá thư mục bin/ và build/
 ./bin/agent  [--allow-exec] [--allow-power] [--no-popup] <server> <port> [hostname]
                                      # vd: ./bin/agent 127.0.0.1 5500
 ./bin/admin  <server> <port>         # vd: ./bin/admin 127.0.0.1 5500
+./bin/web    <server> <port> [http_port]  # vd: ./bin/web 127.0.0.1 5500 -> http://localhost:8080
 ```
 
 `<server>` của agent/admin là IP hoặc tên miền (vd tên DNS public của EC2).
@@ -108,6 +116,11 @@ make clean      # xoá thư mục bin/ và build/
   Ở mục 3–6, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
   Mục 5–6 hỏi xác nhận `y/n` trước khi gửi.
 
+- `web`: giao diện web, mở `http://localhost:8080` (hoặc `http_port`) trên trình duyệt, đăng nhập
+  bằng tài khoản admin của server. Chạy từ thư mục gốc của project (để đọc `web/index.html`).
+  Chỉ nghe trên `127.0.0.1` (trình duyệt cùng máy) vì không mã hoá. Server ở AWS thì chạy
+  `bin/web` trên laptop: `./bin/web <IP-EC2> 5500`.
+
 Server ghi log ra màn hình và vào file `server.log` (trong thư mục đang chạy lệnh).
 Nhấn `Ctrl+C` để tắt server.
 
@@ -117,9 +130,9 @@ Chi tiết và kết quả đo: [docs/kiem-thu.md](docs/kiem-thu.md).
 
 | Lệnh | Kết quả (macOS, M1) |
 |------|---------------------|
-| `make test` | 156/156 PASS |
-| `make itest` | 102/102 PASS |
-| `make coverage` | Unit test 97,2% (các module) · Tổng 95,4% (toàn bộ code) |
+| `make test` | 185/185 PASS |
+| `make itest` | 139/139 PASS |
+| `make coverage` | Unit test 96,9% (các module) · Tổng 95,3% (toàn bộ code) |
 | `make loadtest` | 13/13 PASS: 64 kết nối cùng lúc, ~16.000 lệnh admin/giây, p99 < 0,5 ms, không rò rỉ RAM |
 
 ## Kiểm thử thủ công
@@ -222,6 +235,25 @@ Nếu chạy trên nhiều máy thật, thay `127.0.0.1` bằng IP của máy ch
 - Server ghi log mọi lệnh điều khiển, gồm cả câu lệnh `EXEC` đầy đủ:
   `admin 'admin' -> pc01: EXEC uptime (job #4)`. Terminal của agent cũng in mọi `JOB` nhận được.
 
+### Demo bằng giao diện web
+
+Chạy server và các agent như trên, rồi ở terminal khác:
+
+```bash
+./bin/web 127.0.0.1 5500
+```
+
+Mở `http://localhost:8080`, đăng nhập `admin` / `123456`:
+
+- Thống kê tổng số máy / online / offline / CPU trung bình; mỗi máy 1 thẻ với thanh CPU, RAM
+  (xanh < 50%, vàng < 80%, đỏ ≥ 80%) và biểu đồ CPU 1 phút gần nhất. Tự cập nhật 2 giây/lần.
+- Tìm máy theo tên/IP, lọc online/offline.
+- Nút trên mỗi máy: **Thông báo**, **Tiến trình**, **Nguồn** (tắt/khởi động lại, có xác nhận),
+  **Lệnh** (EXEC, có xác nhận). Kết quả hiện trong hộp thoại kèm thời gian phản hồi.
+- **Thông báo cả phòng**: gửi cùng lúc tới mọi máy online (mỗi máy 1 job, chạy song song).
+- Nhật ký hoạt động: máy online/offline, máy mới kết nối, mọi lệnh đã gửi và kết quả.
+- Tắt 1 agent → thẻ máy chuyển xám (offline) sau tối đa 15 giây; nút điều khiển bị khoá.
+
 ## Deploy lên AWS
 
 Server chạy trên EC2 (Ubuntu, systemd), agent và admin kết nối tới IP/tên DNS public của EC2.
@@ -242,4 +274,5 @@ Security Group chỉ mở port 5500 cho IP của nhóm và phòng lab. Xem hư�
 - [x] Agent/admin kết nối bằng tên miền (`getaddrinfo`)
 - [x] Hướng dẫn + file systemd để deploy server lên AWS EC2 ([deploy/](deploy/))
 - [x] Unit test đầy đủ, coverage > 90% (`make coverage`), load test (`make loadtest`)
+- [x] Giao diện web (`bin/web`): dashboard trên trình duyệt, đủ 4 lệnh điều khiển
 - [ ] Deploy thật lên EC2 và kiểm thử theo [deploy/aws-setup.md](deploy/aws-setup.md) mục 7
