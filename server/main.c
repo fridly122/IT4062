@@ -1,11 +1,12 @@
 /*
  * server/main.c - Server trung tâm, phục vụ nhiều client cùng lúc bằng select()
  *
- * Cách dùng: ./bin/server [--agent-key FILE] <port> [accounts_file]
+ * Cách dùng: ./bin/server [--agent-key FILE] [--cpu-alert N] [--ram-alert N] <port> [accounts_file]
  *   accounts_file: file tài khoản admin, mặc định accounts.txt (xem accounts.h)
  *   --agent-key FILE: khoá chung của agent (common/keyfile.h), mặc định agent.key.
  *       Có file -> agent phải gửi đúng khoá trong HELLO mới được đăng ký.
  *       Không truyền cờ và không có agent.key -> tắt xác thực agent (có cảnh báo).
+ *   --cpu-alert N, --ram-alert N: ngưỡng cảnh báo (%, 1..100), mặc định 90 (xem agents.h).
  *
  * Ý tưởng: chỉ có 1 tiến trình, 1 luồng. select() chờ đến khi có ít nhất
  * 1 socket "sẵn sàng" (có kết nối mới hoặc có dữ liệu), rồi server xử lý
@@ -52,7 +53,8 @@ static void on_sigint(int sig)
 
 static void print_usage(const char *prog)
 {
-    fprintf(stderr, "Usage: %s [--agent-key FILE] <port> [accounts_file]\n", prog);
+    fprintf(stderr, "Usage: %s [--agent-key FILE] [--cpu-alert N] [--ram-alert N] "
+                    "<port> [accounts_file]\n", prog);
     fprintf(stderr, "Vi du: %s %d %s\n", prog, DEFAULT_PORT, ACCOUNTS_FILE);
     fprintf(stderr, "       %s --agent-key /etc/monitor/agent.key %d\n", prog, DEFAULT_PORT);
 }
@@ -210,9 +212,21 @@ int main(int argc, char *argv[])
     const char *pos[2];
     int npos = 0;
     const char *key_file = NULL;            /* NULL = dùng mặc định agent.key nếu có */
+    int limits[2] = { DEFAULT_ALERT_CPU, DEFAULT_ALERT_RAM };   /* CPU, RAM */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--agent-key") == 0 && i + 1 < argc)
             key_file = argv[++i];
+        else if ((strcmp(argv[i], "--cpu-alert") == 0 || strcmp(argv[i], "--ram-alert") == 0) &&
+                 i + 1 < argc) {
+            int which = argv[i][2] == 'r';      /* 0 = cpu, 1 = ram */
+            char *e;
+            long v = strtol(argv[++i], &e, 10);
+            if (*e != '\0' || v < 1 || v > 100) {
+                fprintf(stderr, "[server] nguong canh bao phai tu 1 den 100: %s\n", argv[i]);
+                return 1;
+            }
+            limits[which] = (int)v;
+        }
         else if (strncmp(argv[i], "--", 2) == 0 || npos == 2) {
             if (strncmp(argv[i], "--", 2) == 0)
                 fprintf(stderr, "[server] tuy chon khong hop le: %s\n", argv[i]);
@@ -244,6 +258,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     agent_key_set(kr == KEY_OK ? key : NULL);
+    agent_set_alert_limits(limits[0], limits[1]);
 
     /* Client ngắt đột ngột rồi server send() vào socket đó sẽ sinh SIGPIPE,
      * mặc định làm chết chương trình. Bỏ qua để send() chỉ trả lỗi. */
@@ -278,6 +293,8 @@ int main(int argc, char *argv[])
 
     write_log("[server] starting on port %ld...", port);
     write_log("[server] loaded %d admin account(s) from %s", n_accounts, accounts_file);
+    write_log("[server] alert khi CPU >= %d%% hoac RAM >= %d%% (%d heartbeat lien tiep)",
+              limits[0], limits[1], ALERT_SAMPLES);
     if (agent_key_required())
         write_log("[server] agent authentication ON (key from %s)",
                   key_file ? key_file : AGENT_KEY_FILE);

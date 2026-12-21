@@ -84,6 +84,13 @@
   .pill { margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px;
           background: var(--ok-bg); color: var(--ok); text-transform: uppercase; }
   .pc.offline .pill { background: #eef0f4; color: var(--off); }
+  .pc.alert { border-top-color: var(--bad); box-shadow: 0 0 0 2px #f6c9c9, var(--shadow); }
+  .badge { font-size: 11px; font-weight: 700; color: #fff; background: var(--bad); border-radius: 6px;
+           padding: 2px 6px; }
+  .stat .value.bad { color: var(--bad); }
+  #alerts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; max-height: 180px;
+            overflow-y: auto; }
+  #alerts .none { color: var(--muted); font-size: 12px; }
   .pc .meta { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; }
   .metric .row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
   .metric .row b { font-variant-numeric: tabular-nums; }
@@ -194,6 +201,7 @@
         <div class="stat"><div class="label">Offline</div><div class="value off" id="s-off">0</div></div>
         <div class="stat"><div class="label">CPU trung bình</div><div class="value" id="s-cpu">–</div></div>
         <div class="stat"><div class="label">RAM đang dùng (máy online)</div><div class="value" id="s-ram">–</div></div>
+        <div class="stat"><div class="label">Đang cảnh báo</div><div class="value" id="s-alert">0</div></div>
       </div>
       <div class="toolbar">
         <input id="search" placeholder="Tìm theo tên máy hoặc IP...">
@@ -201,6 +209,7 @@
           <button data-f="all" class="on">Tất cả</button>
           <button data-f="online">Online</button>
           <button data-f="offline">Offline</button>
+          <button data-f="alert">Cảnh báo</button>
         </div>
         <span class="spacer"></span>
         <button class="primary" id="notify-all">Thông báo nhiều máy</button>
@@ -209,6 +218,8 @@
     </div>
 
     <aside>
+      <h2>Cảnh báo vượt ngưỡng <button id="reload-alerts">Tải lại</button></h2>
+      <div id="alerts"><div class="none">Chưa có cảnh báo nào.</div></div>
       <h2>Nhật ký hoạt động <button id="clear-log">Xoá</button></h2>
       <div id="log"></div>
     </aside>
@@ -292,6 +303,7 @@ async function showApp(u) {
   $("app").classList.remove("hidden");
   log("info", `Đăng nhập với tài khoản <b>${esc(u)}</b>`);
   startPolling();
+  loadAlerts();
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -332,6 +344,7 @@ async function refresh() {
 
   const seen = new Set();
   const first = machines.size === 0;          // Lần tải đầu: không báo "máy mới"
+  let alertsChanged = false;
   for (const a of r.agents) {
     seen.add(a.host);
     const old = machines.get(a.host);
@@ -340,6 +353,17 @@ async function refresh() {
           `Máy <b>${esc(a.host)}</b> chuyển sang <b>${a.status}</b>`);
     if (!old && !first)
       log("info", `Máy mới kết nối: <b>${esc(a.host)}</b> (${esc(a.ip)})`);
+    /* Cảnh báo vượt ngưỡng do server tính (2 heartbeat liên tiếp >= ngưỡng) */
+    const was = old ? old.alert.join(",") : "", now_ = a.alert.join(",");
+    if (was !== now_) {
+      alertsChanged = true;
+      for (const k of a.alert.filter((x) => !(old && old.alert.includes(x)))) {
+        log("bad", `⚠ Máy <b>${esc(a.host)}</b>: ${k.toUpperCase()} vượt ngưỡng (${a[k]}%)`);
+        if (!first) toast(`⚠ ${a.host}: ${k.toUpperCase()} vượt ngưỡng (${a[k]}%)`);
+      }
+      for (const k of (old ? old.alert : []).filter((x) => !a.alert.includes(x)))
+        log("ok", `Máy <b>${esc(a.host)}</b>: ${k.toUpperCase()} trở lại bình thường`);
+    }
     const hist = old ? old.hist : [];
     if (a.status === "online" && a.cpu !== null) hist.push(a.cpu);
     while (hist.length > 30) hist.shift();
@@ -347,7 +371,23 @@ async function refresh() {
   }
   for (const h of [...machines.keys()]) if (!seen.has(h)) machines.delete(h);
   render();
+  if (alertsChanged) loadAlerts();
 }
+
+/* Lịch sử cảnh báo (ALERTS): mới nhất trước */
+async function loadAlerts() {
+  let r;
+  try { r = await api("/api/alerts"); } catch (e) { return; }
+  if (!r.ok) return;
+  const ago = (s) => s < 60 ? s + " giây trước" : s < 3600 ? Math.floor(s / 60) + " phút trước"
+                                                 : Math.floor(s / 3600) + " giờ trước";
+  $("alerts").innerHTML = r.alerts.length ? r.alerts.map((e) =>
+    `<div class="ev ${e.on ? "bad" : "ok"}"><span class="t">${ago(e.ago)}</span>
+       <b>${esc(e.host)}</b> ${e.metric.toUpperCase()} ${e.on ? "vượt ngưỡng" : "bình thường"}:
+       ${e.value}% (ngưỡng ${e.limit}%)</div>`).join("")
+    : `<div class="none">Chưa có cảnh báo nào.</div>`;
+}
+$("reload-alerts").addEventListener("click", loadAlerts);
 
 function setLive(ok, err) {
   $("live").classList.toggle("down", !ok);
@@ -389,6 +429,9 @@ function render() {
   $("s-total").textContent = all.length;
   $("s-on").textContent = on.length;
   $("s-off").textContent = all.length - on.length;
+  const nAlert = on.filter((m) => m.alert.length).length;
+  $("s-alert").textContent = nAlert;
+  $("s-alert").classList.toggle("bad", nAlert > 0);
   const cpus = on.filter((m) => m.cpu !== null).map((m) => m.cpu);
   $("s-cpu").textContent = cpus.length ? Math.round(cpus.reduce((a, b) => a + b, 0) / cpus.length) + "%" : "–";
   /* Tổng RAM đã dùng / tổng RAM của các máy online có gửi số MB */
@@ -400,7 +443,7 @@ function render() {
 
   const q = $("search").value.trim().toLowerCase();
   const list = all
-    .filter((m) => filter === "all" || m.status === filter)
+    .filter((m) => filter === "all" || m.status === filter || (filter === "alert" && m.alert.length))
     .filter((m) => !q || m.host.toLowerCase().includes(q) || m.ip.includes(q))
     .sort((a, b) => (a.status === b.status ? a.host.localeCompare(b.host) : a.status === "online" ? -1 : 1));
 
@@ -412,8 +455,9 @@ function render() {
   $("grid").innerHTML = list.map((m) => {
     const off = m.status !== "online";
     const h = esc(m.host);
-    return `<div class="pc ${off ? "offline" : ""}">
-      <div class="top"><span class="name">${h}</span><span class="pill">${m.status}</span></div>
+    const warn = m.alert.length ? `<span class="badge">⚠ ${m.alert.map((k) => k.toUpperCase()).join("+")} cao</span>` : "";
+    return `<div class="pc ${off ? "offline" : ""} ${m.alert.length ? "alert" : ""}">
+      <div class="top"><span class="name">${h}</span>${warn}<span class="pill">${m.status}</span></div>
       <div class="meta"><span>${esc(m.ip)}</span><span>${off ? "mất liên lạc " : "cập nhật "}${m.seen}s trước</span></div>
       ${metric("CPU", m.cpu)}${metric("RAM", m.ram, m.mem_total ? size(m.mem_used) + " / " + size(m.mem_total) : "")}${spark(m.hist)}
       <div class="actions">

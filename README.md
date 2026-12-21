@@ -115,6 +115,9 @@ make clean      # xoá thư mục bin/ và build/
   Server và agent tự đọc `agent.key` trong thư mục đang chạy (hoặc chỉ định bằng
   `--agent-key` / `--key-file`). Agent sai/thiếu khoá bị từ chối (`301`) và server ghi log.
   Không có `agent.key` thì server **không** kiểm tra khoá (chỉ để thử, server in cảnh báo).
+- **Cảnh báo vượt ngưỡng**: máy có CPU hoặc RAM ≥ 90% trong 2 heartbeat liên tiếp bị đánh dấu
+  cảnh báo (cột "Canh bao" ở admin, thẻ đỏ + nhật ký trên web, ghi `server.log`). Đổi ngưỡng:
+  `./bin/server --cpu-alert 80 --ram-alert 85 5500`. Lịch sử: menu `9` của admin.
   File `agent.key` nằm trong `.gitignore`, không bao giờ commit.
 - `agent`: gửi % CPU và % RAM **thật** của máy. Linux: đọc `/proc/stat`, `/proc/meminfo`.
   macOS (không có `/proc`): hỏi kernel qua API Mach (`host_statistics`); % RAM tính như
@@ -130,7 +133,7 @@ make clean      # xoá thư mục bin/ và build/
 - `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`. Menu:
   `1` đăng nhập · `2` xem danh sách · `3` gửi thông báo · `4` xem tiến trình ·
   `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất ·
-  `8` kết thúc tiến trình (theo PID xem ở mục 4) · `0` thoát.
+  `8` kết thúc tiến trình (theo PID xem ở mục 4) · `9` xem cảnh báo · `0` thoát.
   Ở các mục điều khiển, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
   Mục 3 (thông báo) chọn được nhiều máy: `1,3,lab1-pc05`, hoặc `*` = cả phòng; kết quả hiện
   từng máy (OK / offline / không tồn tại...).

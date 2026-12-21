@@ -90,6 +90,11 @@ def test_server_cli(tmp):
         f.write("# chi co chu thich\nsai_dinh_dang\n")
     code, out = run([prog("server"), "5500", "empty.txt"], cwd=tmp)
     check("server: file khong co tai khoan hop le -> dung", code == 1 and "khong co tai khoan" in out, out)
+    ok = True
+    for bad in (["--cpu-alert", "0"], ["--ram-alert", "101"], ["--cpu-alert", "9x"]):
+        code, out = run([prog("server")] + bad + ["5500"], cwd=tmp)
+        ok = ok and code == 1 and "nguong canh bao phai tu 1 den 100" in out
+    check("server: nguong canh bao sai (0, 101, 9x) -> bao loi, ma 1", ok, out)
 
     with open(os.path.join(tmp, "accounts.txt"), "w") as f:
         f.write("admin 123456\n")
@@ -280,10 +285,11 @@ def test_agent_heartbeat_and_quit(tmp):
 class AutoAgent(threading.Thread):
     """Agent giả trả lời job tự động (để admin chạy blocking không bị treo)."""
 
-    def __init__(self, port, hostname):
+    def __init__(self, port, hostname, cpu=12, beats=1):
         super().__init__(daemon=True)
         self.a = FakeAgent(port, hostname)
-        self.a.heartbeat(12, 34, mem=(5570, 16384))     # 5,4 / 16,0 GB
+        for _ in range(beats):                           # >= 2 lần vượt ngưỡng -> cảnh báo
+            self.a.heartbeat(cpu, 34, mem=(5570, 16384))     # 5,4 / 16,0 GB
         self.start()
 
     def run(self):
@@ -336,6 +342,7 @@ def test_admin_menu(tmp):
             "99",                               # Lựa chọn không hợp lệ
             "2",                                # Xem danh sách khi chưa đăng nhập
             "7",                                # Đăng xuất khi chưa đăng nhập
+            "9",                                # Cảnh báo khi chưa đăng nhập
             "4", "1",                           # Chọn theo STT khi chưa xem danh sách
             "4", "pc01",                        # Lệnh điều khiển khi chưa đăng nhập -> 300
             "1", "admin", "co dau cach",        # Password có dấu cách
@@ -343,11 +350,13 @@ def test_admin_menu(tmp):
             "1", "admin", "123456",             # Đúng
             "1", "gv01", "matkhau",             # Đăng nhập lần 2
             "2",                                # Chưa có máy nào
+            "9",                                # Chưa có cảnh báo nào
             "0",
         ])
         check("admin: lua chon khong hop le", "Lua chon khong hop le" in out, out[-400:])
         check("admin: xem danh sach / lenh dieu khien khi chua dang nhap",
-              out.count("Ban can dang nhap truoc") == 2, out[-400:])
+              out.count("Ban can dang nhap truoc") == 3, out[-400:])
+        check("admin: chua co canh bao nao", "Chua co canh bao nao" in out)
         check("admin: dang xuat khi chua dang nhap", "Ban chua dang nhap" in out)
         check("admin: chon STT khi chua xem danh sach", "Hay xem danh sach may" in out)
         check("admin: kiem tra username/password phia admin",
@@ -423,6 +432,15 @@ def test_admin_menu(tmp):
         check("admin: dang xuat, het input (Ctrl+D) -> thoat gon, ma 0",
               "Da dang xuat" in out and code == 0 and "<- 101 BYE" in out, out[-300:])
 
+        # --- Phiên 2b: máy CPU cao -> cột cảnh báo + lịch sử cảnh báo ---
+        AutoAgent(port, "pc03", cpu=95, beats=2)
+        time.sleep(0.3)
+        code, out = admin_session(port, ["1", "admin", "123456", "2", "9", "0"])
+        check("admin: bang danh sach co cot 'Canh bao', may CPU cao -> 'CPU cao' + dong CANH BAO",
+              "Canh bao" in out and "CPU cao" in out and "!!! CANH BAO: pc03 (CPU cao)" in out, out[-900:])
+        check("admin: muc 9 -> lich su canh bao (VUOT NGUONG, gia tri, nguong)",
+              "VUOT NGUONG" in out and "95% (nguong 90%)" in out and "pc03" in out, out[-600:])
+
         # --- Phiên 3: hết input giữa chừng ở từng bước nhập ---
         ok = True
         for lines in (["1", "admin"], ["3"], ["3", "pc01"], ["5", "pc01"], ["5", "pc01", "1"],
@@ -475,8 +493,8 @@ def test_agent_key(tmp):
 
     # Server tự đọc agent.key trong thư mục chạy (không cần cờ)
     port = free_port()
-    server = subprocess.Popen([prog("server"), str(port)], cwd=kdir,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    server = subprocess.Popen([prog("server"), "--cpu-alert", "80", "--ram-alert", "85", str(port)],
+                              cwd=kdir, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     wait_port(port)
     try:
         c = Conn(port)
@@ -512,6 +530,8 @@ def test_agent_key(tmp):
     check("server.log: ghi agent bi tu choi, KHONG ghi khoa",
           "rejected: wrong agent key" in log and "rejected: missing agent key" in log and
           "authentication ON" in log and "khoa-phong-lab-01" not in log and "khoa-doan-bua" not in log)
+    check("server: --cpu-alert 80 --ram-alert 85 -> ghi nguong vao log",
+          "CPU >= 80% hoac RAM >= 85%" in log, log[-300:])
 
 
 def main():

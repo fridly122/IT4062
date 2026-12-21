@@ -16,6 +16,8 @@ Hai file phải luôn khớp nhau.
 - `HELLO` có thêm tham số `<khoá>` để server **xác thực agent** (mục 3.1).
 - Thêm lệnh `KILL` kết thúc tiến trình (mục 4.6) và mã `309 NO_SUCH_PROCESS`.
 - `NOTIFY` gửi được tới **nhiều máy** trong 1 lệnh: `*` (cả phòng) hoặc `pc01,pc02,...` (mục 4.2).
+- **Cảnh báo vượt ngưỡng** CPU/RAM: cột thứ 9 `<alert>` trong `LIST_AGENTS` và lệnh mới
+  `ALERTS` xem lịch sử cảnh báo (mục 3.6).
 
 ---
 
@@ -117,7 +119,7 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | 100 | `OK`                | `RES_OK`                | Lệnh thực hiện thành công                                       |
 | 101 | `BYE`               | `RES_BYE`               | Đồng ý đóng kết nối (trả lời `QUIT`)                            |
 | 110 | `LOGIN_OK`          | `RES_LOGIN_OK`          | Đăng nhập thành công                                            |
-| 120 | `LIST`              | `RES_LIST`              | Danh sách máy, nhiều dòng (mục 3.5)                             |
+| 120 | `LIST`              | `RES_LIST`              | Danh sách nhiều dòng: máy (mục 3.5) hoặc cảnh báo (mục 3.6)     |
 | 130 | `RESULT`            | `RES_RESULT`            | Kết quả lệnh điều khiển, nhiều dòng (mục 4)                     |
 | 200 | `UNKNOWN_CMD`       | `RES_UNKNOWN_CMD`       | Lệnh không tồn tại                                              |
 | 201 | `BAD_SYNTAX`        | `RES_BAD_SYNTAX`        | Sai số lượng hoặc định dạng tham số                             |
@@ -245,7 +247,7 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
 - **Phản hồi:**
   - `120 LIST <n>` rồi **đúng `<n>` dòng**, mỗi dòng 1 máy:
     ```
-    <hostname> <status> <cpu> <ram> <ip> <last_seen> <mem_used> <mem_total>
+    <hostname> <status> <cpu> <ram> <ip> <last_seen> <mem_used> <mem_total> <alert>
     ```
     - `<status>`: `online` hoặc `offline`
     - `<cpu>`, `<ram>`: % của heartbeat gần nhất. Dùng `-` khi máy `offline`,
@@ -255,6 +257,8 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
     - `<mem_used>`, `<mem_total>`: RAM đã dùng / tổng (MB) từ trường `mem=` của heartbeat gần
       nhất. Dùng `-` khi `<cpu>` là `-` hoặc agent không gửi `mem=`. Hai cột này thêm sau ở
       cuối dòng, nên client cũ chỉ đọc 6 cột đầu vẫn chạy đúng.
+    - `<alert>`: máy đang bị **cảnh báo vượt ngưỡng** (mục 3.6): `cpu`, `ram`, `cpu,ram`,
+      hoặc `-` (bình thường, hoặc máy `offline`).
     - `<n>` có thể bằng 0
   - `201 BAD_SYNTAX` — có tham số thừa
   - `300 NOT_LOGGED_IN` — chưa đăng nhập
@@ -262,11 +266,45 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
   ```
   C: LIST_AGENTS
   S: 120 LIST 2
-  S: lab1-pc01 online 23 69 192.168.1.11 2 11264 16384
-  S: lab1-pc02 offline - - 192.168.1.12 47 - -
+  S: lab1-pc01 online 97 69 192.168.1.11 2 11264 16384 cpu
+  S: lab1-pc02 offline - - 192.168.1.12 47 - - -
   ```
 
-### 3.6. `QUIT` — đóng kết nối
+### 3.6. Cảnh báo vượt ngưỡng và lệnh `ALERTS`
+
+Server tự kiểm tra số liệu trong mỗi `HEARTBEAT`:
+
+- **Bật cảnh báo** khi `cpu` (hoặc `ram`) **≥ ngưỡng** trong `ALERT_SAMPLES` = 2 heartbeat
+  **liên tiếp** (~10 giây) — tránh báo nhầm khi CPU vọt lên 1 lần.
+- **Tắt cảnh báo** khi giá trị xuống **dưới (ngưỡng − 5)** — tránh bật/tắt liên tục khi số liệu
+  dao động quanh ngưỡng. Máy `offline` thì bỏ cảnh báo.
+- Ngưỡng mặc định 90% cho cả CPU và RAM, đổi khi chạy server:
+  `./bin/server --cpu-alert 80 --ram-alert 85 5500`.
+- Mỗi lần bật/tắt: server ghi log (`ALERT lab1-pc01: cpu 97% >= 90% ...`) và lưu vào lịch sử
+  (giữ `MAX_ALERT_EVENTS` = 50 sự kiện gần nhất). Trạng thái hiện tại nằm ở cột `<alert>` của
+  `LIST_AGENTS`; giao diện web hỏi danh sách 2 giây/lần nên thấy cảnh báo gần như ngay.
+
+**`ALERTS`** — admin xem lịch sử cảnh báo.
+
+- **Ai gửi:** admin, **chỉ khi đã đăng nhập**.
+- **Cú pháp:** `ALERTS` (không có tham số)
+- **Phản hồi:**
+  - `120 LIST <n>` rồi `<n>` dòng, **mới nhất trước**:
+    ```
+    <giây_trước> <hostname> cpu|ram on|off <giá_trị> <ngưỡng>
+    ```
+    `on` = bắt đầu vượt ngưỡng, `off` = trở lại bình thường; `<giá_trị>` là % lúc đó.
+  - `201 BAD_SYNTAX` — có tham số thừa
+  - `300 NOT_LOGGED_IN` — chưa đăng nhập
+- **Ví dụ:**
+  ```
+  C: ALERTS
+  S: 120 LIST 2
+  S: 12 lab1-pc01 cpu off 40 90
+  S: 95 lab1-pc01 cpu on 97 90
+  ```
+
+### 3.7. `QUIT` — đóng kết nối
 
 - **Ai gửi:** agent hoặc admin, bất cứ lúc nào (kể cả khi admin đang chờ job).
 - **Cú pháp:** `QUIT` (không có tham số)
@@ -489,6 +527,7 @@ Chỉ `NOTIFY` nhận nhiều máy; `PS`, `POWER`, `EXEC`, `KILL` với `*` ho�
 | `LOGIN`       | admin        | `LOGIN <username> <password>`          | `110 LOGIN_OK`       |
 | `LOGOUT`      | admin        | `LOGOUT`                               | `100 OK`             |
 | `LIST_AGENTS` | admin        | `LIST_AGENTS`                          | `120 LIST <n>` + n dòng |
+| `ALERTS`      | admin        | `ALERTS`                               | `120 LIST <n>` + n dòng |
 | `NOTIFY`      | admin        | `NOTIFY <hostname>\|<h1,h2,...>\|* <nội dung...>` | `130 RESULT <n>` + n dòng |
 | `PS`          | admin        | `PS <hostname>`                        | `130 RESULT <n>` + n dòng |
 | `POWER`       | admin        | `POWER <hostname> shutdown\|reboot`    | `130 RESULT <n>` + n dòng |

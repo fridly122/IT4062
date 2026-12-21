@@ -12,6 +12,7 @@
  *   6. Chạy lệnh từ xa        -> EXEC <hostname> <câu lệnh...>
  *   7. Đăng xuất              -> LOGOUT
  *   8. Kết thúc tiến trình    -> KILL <hostname> <pid>
+ *   9. Xem cảnh báo           -> ALERTS
  *   0. Thoát                  -> QUIT
  *
  * Lệnh 3-6, 8 là "job": server chuyển xuống agent, chờ agent làm xong rồi mới trả
@@ -152,22 +153,26 @@ static void do_list(Conn *c)
         return;
     }
 
-    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %s\n",
-           "STT", "Hostname", "Trang thai", "CPU", "RAM", "RAM dung/tong", "IP", "Lan cuoi");
+    printf("\n%-4s | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %-10s | %s\n",
+           "STT", "Hostname", "Trang thai", "CPU", "RAM", "RAM dung/tong", "IP", "Lan cuoi",
+           "Canh bao");
     printf("-----+----------------------+------------+-------+-------+---------------+"
-           "-----------------+---------\n");
+           "-----------------+------------+---------\n");
+    char warn[MAX_LINE] = "";           /* Các máy đang cảnh báo, in cuối bảng */
 
     for (int i = 0; i < n; i++) {
         char line[MAX_LINE];
         recv_data_line(c, line, sizeof(line));
 
         char host[MAX_HOSTNAME], status[16], cpu[8], ram[8], ip[48];
-        long seen, used_mb = 0, total_mb = 0;
+        char used[24] = "-", total[24] = "-", alert[16] = "-";
+        long seen;
         /* %63s: đọc tối đa 63 ký tự, vừa mảng host[64].
-         * 2 cột cuối (RAM đã dùng / tổng, MB) có thể là "-" hoặc không có (server cũ) */
-        if (sscanf(line, "%63s %15s %7s %7s %47s %ld %ld %ld",
-                   host, status, cpu, ram, ip, &seen, &used_mb, &total_mb) < 6)
+         * 3 cột cuối (RAM đã dùng / tổng MB, cảnh báo) có thể là "-" hoặc không có (server cũ) */
+        if (sscanf(line, "%63s %15s %7s %7s %47s %ld %23s %23s %15s",
+                   host, status, cpu, ram, ip, &seen, used, total, alert) < 6)
             continue;                   /* Dòng sai định dạng: bỏ qua */
+        long used_mb = atol(used), total_mb = atol(total);     /* "-" -> 0 */
 
         /* RAM đã dùng / tổng, đổi MB -> GB, vd "11.0/16.0 GB" */
         char mem_s[32] = "-";
@@ -181,11 +186,24 @@ static void do_list(Conn *c)
 
         if (last_count < MAX_LIST)
             snprintf(last_hosts[last_count++], MAX_HOSTNAME, "%s", host);
-        printf("%-4d | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %lds truoc\n",
-               last_count, host, status, cpu_s, ram_s, mem_s, ip, seen);
+        /* Cảnh báo: "cpu" -> "CPU cao", "cpu,ram" -> "CPU+RAM cao" */
+        char alert_s[24] = "";
+        if (strcmp(alert, "-") != 0) {
+            snprintf(alert_s, sizeof(alert_s), "%s%s%s cao", strstr(alert, "cpu") ? "CPU" : "",
+                     strstr(alert, "cpu") && strstr(alert, "ram") ? "+" : "",
+                     strstr(alert, "ram") ? "RAM" : "");
+            size_t wl = strlen(warn);
+            snprintf(warn + wl, sizeof(warn) - wl, "%s%s (%s)", wl ? ", " : "", host, alert_s);
+        }
+        char seen_s[24];
+        snprintf(seen_s, sizeof(seen_s), "%lds truoc", seen);
+        printf("%-4d | %-20s | %-10s | %-5s | %-5s | %-13s | %-15s | %-10s | %s\n",
+               last_count, host, status, cpu_s, ram_s, mem_s, ip, seen_s, alert_s);
     }
 
     printf("\nTong: %d may\n", n);
+    if (warn[0])
+        printf("!!! CANH BAO: %s. Xem lich su: muc 9.\n", warn);
 }
 
 /* ==================== Lệnh điều khiển (3-6) ==================== */
@@ -445,6 +463,42 @@ static void do_kill(Conn *c)
     run_job(c, cmd);
 }
 
+/* 9. Lịch sử cảnh báo vượt ngưỡng (ALERTS) */
+static void do_alerts(Conn *c)
+{
+    char resp[MAX_LINE];
+    int code = request(c, CMD_ALERTS, resp, sizeof(resp));
+    if (code == RES_NOT_LOGGED_IN) {
+        printf("=> Ban can dang nhap truoc.\n");
+        return;
+    }
+    if (code != RES_LIST) {
+        printf("=> Loi: %s\n", resp);
+        return;
+    }
+    int n = parse_count(resp);
+    if (n == 0) {
+        printf("=> Chua co canh bao nao.\n");
+        return;
+    }
+    printf("\n%-12s | %-20s | %-4s | %-12s | %s\n", "Thoi gian", "May", "", "Trang thai", "Gia tri");
+    printf("-------------+----------------------+------+--------------+---------\n");
+    for (int i = 0; i < n; i++) {       /* Phải đọc đủ n dòng */
+        char line[MAX_LINE];
+        recv_data_line(c, line, sizeof(line));
+        long ago;
+        char host[MAX_HOSTNAME], metric[8], state[8];
+        int value, limit;
+        if (sscanf(line, "%ld %63s %7s %7s %d %d", &ago, host, metric, state, &value, &limit) != 6)
+            continue;
+        char ago_s[24], val_s[32];
+        snprintf(ago_s, sizeof(ago_s), "%lds truoc", ago);
+        snprintf(val_s, sizeof(val_s), "%d%% (nguong %d%%)", value, limit);
+        printf("%-12s | %-20s | %-4s | %-12s | %s\n", ago_s, host, strcmp(metric, "cpu") == 0 ? "CPU" : "RAM",
+               strcmp(state, "on") == 0 ? "VUOT NGUONG" : "binh thuong", val_s);
+    }
+}
+
 /* 7. Đăng xuất */
 static void do_logout(Conn *c)
 {
@@ -495,6 +549,7 @@ int main(int argc, char *argv[])
         printf("6. Chay lenh tu xa\n");
         printf("7. Dang xuat\n");
         printf("8. Ket thuc tien trinh\n");
+        printf("9. Xem canh bao (CPU/RAM vuot nguong)\n");
         printf("0. Thoat\n");
         if (read_input("Chon: ", choice, sizeof(choice)) < 0)
             break;                      /* Ctrl+D: coi như chọn Thoát */
@@ -515,6 +570,8 @@ int main(int argc, char *argv[])
             do_logout(&conn);
         else if (strcmp(choice, "8") == 0)
             do_kill(&conn);
+        else if (strcmp(choice, "9") == 0)
+            do_alerts(&conn);
         else if (strcmp(choice, "0") == 0)
             break;
         else

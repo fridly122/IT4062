@@ -302,10 +302,46 @@ def run_tests(port):
     check("dong LIST: pc01 online 23 61 <ip> <giay>",
           rows.get("pc01", [])[:5] == ["pc01", "online", "23", "61", "10.0.0.4"], repr(rows.get("pc01")))
     check("dong LIST: 2 cot cuoi RAM da dung / tong (MB)",
-          rows.get("pc01", [])[6:] == ["10000", "16384"], repr(rows.get("pc01")))
+          rows.get("pc01", [])[6:8] == ["10000", "16384"], repr(rows.get("pc01")))
     check("dong LIST: pc02 offline - -, mem - -", rows.get("pc02", [])[:4] == ["pc02", "offline", "-", "-"]
-          and rows.get("pc02", [])[6:] == ["-", "-"], repr(rows.get("pc02")))
+          and rows.get("pc02", [])[6:8] == ["-", "-"], repr(rows.get("pc02")))
+    check("dong LIST: cot 9 la canh bao, '-' khi binh thuong / offline",
+          rows.get("pc01", [])[8:] == ["-"] and rows.get("pc02", [])[8:] == ["-"], repr(rows))
     check("LIST_AGENTS co tham so thua -> 201", a.req("LIST_AGENTS x") == "201 BAD_SYNTAX")
+
+    # ---------- Cảnh báo vượt ngưỡng (mặc định 90%, 2 heartbeat liên tiếp) ----------
+    hot = FakeAgent(port, "hot01")
+    hot.heartbeat(95, 20)
+    time.sleep(0.1)                     # HEARTBEAT không có phản hồi: chờ server xử lý xong
+    a.send("LIST_AGENTS")
+    _, lines = a.recv_multi()
+    row = [l.split(" ") for l in lines if l.startswith("hot01 ")]
+    check("canh bao: vuot nguong 1 lan -> chua bao", row and row[0][8] == "-", repr(row))
+    hot.heartbeat(97, 93)
+    time.sleep(0.1)
+    a.send("LIST_AGENTS")
+    _, lines = a.recv_multi()
+    row = [l.split(" ") for l in lines if l.startswith("hot01 ")]
+    check("canh bao: CPU vuot nguong 2 lan lien tiep -> cot canh bao 'cpu'",
+          row and row[0][8] == "cpu", repr(row))
+    hot.heartbeat(50, 96)
+    time.sleep(0.1)
+    a.send("ALERTS")
+    head, lines = a.recv_multi()
+    check("ALERTS -> 120 LIST 3, moi nhat truoc: RAM bat, CPU tat, CPU bat",
+          head == "120 LIST 3" and [l.split(" ")[1:] for l in lines] ==
+          [["hot01", "ram", "on", "96", "90"], ["hot01", "cpu", "off", "50", "90"],
+           ["hot01", "cpu", "on", "97", "90"]] and
+          all(l.split(" ")[0].isdigit() for l in lines), repr((head, lines)))
+    a.send("LIST_AGENTS")
+    _, lines = a.recv_multi()
+    row = [l.split(" ") for l in lines if l.startswith("hot01 ")]
+    check("canh bao: CPU xuong 50% -> chi con 'ram'", row and row[0][8] == "ram", repr(row))
+    hot.req("QUIT")
+    hot.close()
+    b = admin(port, login=False)
+    check("ALERTS khi chua dang nhap -> 300", b.req("ALERTS") == "300 NOT_LOGGED_IN")
+    b.close()
 
     # ---------- Lỗi chung của lệnh điều khiển ----------
     n = Conn(port)

@@ -144,7 +144,8 @@ def test_web(tmp):
               st == 200 and ag.get("pc01", {}).get("cpu") == 12 and ag["pc01"]["ram"] == 34 and
               ag["pc01"]["status"] == "online" and ag.get("pc02", {}).get("status") == "offline" and
               ag["pc02"]["cpu"] is None and ag["pc01"]["mem_used"] == 5570 and
-              ag["pc01"]["mem_total"] == 16384 and ag["pc02"]["mem_total"] is None, r)
+              ag["pc01"]["mem_total"] == 16384 and ag["pc02"]["mem_total"] is None and
+              ag["pc01"]["alert"] == [] and ag["pc02"]["alert"] == [], r)
 
         st, r = b.job("NOTIFY", "pc01", "Xin chào\tcả lớp")
         check("NOTIFY: 130 + noi dung UTF-8, tab -> dau cach",
@@ -186,6 +187,28 @@ def test_web(tmp):
         st, r = b.call("/api/job", {"type": "PS"})
         check("lenh sai (tham so POWER/KILL, noi dung trong, loai la, qua dai, host sai, thieu host) -> 400",
               ok and st == 400)
+
+        # Cảnh báo vượt ngưỡng: máy CPU + RAM cao 2 lần liên tiếp
+        st, r = b.call("/api/alerts")
+        check("/api/alerts: chua co canh bao -> mang rong", st == 200 and r["alerts"] == [], r)
+        hot = FakeAgent(sport, "hot01")
+        hot.heartbeat(95, 92)
+        hot.heartbeat(96, 93)
+        time.sleep(0.2)
+        st, r = b.call("/api/agents")
+        ag = {a["host"]: a for a in r.get("agents", [])}
+        check("/api/agents: may vuot nguong -> alert ['cpu', 'ram']",
+              ag.get("hot01", {}).get("alert") == ["cpu", "ram"], r)
+        st, r = b.call("/api/alerts")
+        check("/api/alerts: lich su JSON (host, metric, on, value, limit)",
+              st == 200 and len(r["alerts"]) == 2 and
+              {(e["host"], e["metric"], e["on"], e["value"], e["limit"]) for e in r["alerts"]} ==
+              {("hot01", "cpu", True, 96, 90), ("hot01", "ram", True, 93, 90)} and
+              all(isinstance(e["ago"], int) for e in r["alerts"]), r)
+        hot.req("QUIT")
+        hot.close()
+        st, r = Browser(wport).call("/api/alerts")
+        check("/api/alerts chua dang nhap -> 401", st == 401, r)
 
         # Request HTTP sai định dạng / kết nối mở rồi đóng
         check("request HTTP sai dinh dang -> 400", raw_http(wport, b"GARBAGE\r\n\r\n").endswith("400 Bad Request"))

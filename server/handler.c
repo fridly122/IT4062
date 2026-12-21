@@ -285,6 +285,20 @@ static void cmd_list_agents(Client *cl, int argc)
     agent_send_list(cl->conn.fd);
 }
 
+/* ALERTS: lịch sử cảnh báo vượt ngưỡng */
+static void cmd_alerts(Client *cl, int argc)
+{
+    if (argc != 1) {
+        send_response(cl, RES_BAD_SYNTAX, "BAD_SYNTAX");
+        return;
+    }
+    if (!cl->logged_in) {
+        send_response(cl, RES_NOT_LOGGED_IN, "NOT_LOGGED_IN");
+        return;
+    }
+    agent_send_alerts(cl->conn.fd);
+}
+
 /* PID của KILL: 1..9 chữ số, >= 2 (không cho kết thúc tiến trình 1 - init/launchd) */
 static int valid_pid(const char *s)
 {
@@ -541,7 +555,8 @@ int handle_line(Client *cl, const char *line)
                 strcmp(cmd, CMD_HELLO) == 0 || strcmp(cmd, CMD_HEARTBEAT) == 0 ||
                 strcmp(cmd, CMD_OUT) == 0 || strcmp(cmd, CMD_END) == 0 ||
                 strcmp(cmd, CMD_LOGIN) == 0 || strcmp(cmd, CMD_LOGOUT) == 0 ||
-                strcmp(cmd, CMD_LIST_AGENTS) == 0 || strcmp(cmd, CMD_QUIT) == 0;
+                strcmp(cmd, CMD_LIST_AGENTS) == 0 || strcmp(cmd, CMD_QUIT) == 0 ||
+                strcmp(cmd, CMD_ALERTS) == 0;
     if (!known) {
         send_response(cl, RES_UNKNOWN_CMD, "UNKNOWN_CMD");
         return HANDLE_KEEP;
@@ -581,6 +596,8 @@ int handle_line(Client *cl, const char *line)
         cmd_logout(cl, argc);
     else if (strcmp(cmd, CMD_LIST_AGENTS) == 0)
         cmd_list_agents(cl, argc);
+    else if (strcmp(cmd, CMD_ALERTS) == 0)
+        cmd_alerts(cl, argc);
     else if (is_control)
         cmd_control(cl, argc, argv);
     else if (strcmp(cmd, CMD_QUIT) == 0) {

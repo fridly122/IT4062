@@ -275,9 +275,9 @@ static void test_login_list(void)
     req(ag, "HEARTBEAT pc02 cpu=5 ram=69 mem=11264/16384");
     r = req(c, "LIST_AGENTS");
     CHECK("LIST: 2 cot cuoi la RAM da dung / tong (MB)",
-          strstr(r, "pc02 online 5 69 10.0.0.1 ") != NULL && strstr(r, " 11264 16384\r\n") != NULL);
+          strstr(r, "pc02 online 5 69 10.0.0.1 ") != NULL && strstr(r, " 11264 16384 -\r\n") != NULL);
     CHECK("LIST: may offline -> 2 cot mem '-'", strstr(r, "pc01 offline - - 10.0.0.2 ") != NULL &&
-          strstr(strstr(r, "pc01 offline"), " - -\r\n") != NULL);
+          strstr(strstr(r, "pc01 offline"), " - - -\r\n") != NULL);
 
     CHECK("LOGOUT co tham so -> 201", is(req(c, "LOGOUT x"), "201 BAD_SYNTAX\r\n"));
     CHECK("LOGOUT -> 100", is(req(c, "LOGOUT"), "100 OK\r\n"));
@@ -572,6 +572,99 @@ static void test_notify_multi(void)
     close_client(ad4);
 }
 
+/* ==================== Cảnh báo vượt ngưỡng ==================== */
+
+/* Dòng LIST của máy host (để xem cột cảnh báo cuối dòng) */
+static const char *list_row(int admin, const char *host)
+{
+    static char row[MAX_LINE];
+    const char *r = req(admin, "LIST_AGENTS");
+    char key[MAX_HOSTNAME + 4];
+    snprintf(key, sizeof(key), "\n%s ", host);
+    const char *p = strstr(r, key);
+    row[0] = '\0';
+    if (p) {
+        p++;
+        size_t len = strcspn(p, "\r");
+        snprintf(row, sizeof(row), "%.*s", (int)len, p);
+    }
+    return row;
+}
+
+static int ends_with(const char *s, const char *tail)
+{
+    size_t a = strlen(s), b = strlen(tail);
+    return a >= b && strcmp(s + a - b, tail) == 0;
+}
+
+static void test_alerts(void)
+{
+    agent_set_alert_limits(80, 70);
+    int ad = new_admin();
+    int ag = new_agent("pcA");
+
+    int lo = new_client();
+    CHECK("ALERTS truoc LOGIN -> 300", is(req(lo, "ALERTS"), "300 NOT_LOGGED_IN\r\n"));
+    close_client(lo);
+    CHECK("ALERTS co tham so -> 201", is(req(ad, "ALERTS x"), "201 BAD_SYNTAX\r\n"));
+
+    req(ag, "HEARTBEAT pcA cpu=85 ram=10");
+    CHECK("vuot nguong 1 lan -> chua canh bao", ends_with(list_row(ad, "pcA"), " -"));
+    req(ag, "HEARTBEAT pcA cpu=10 ram=10");
+    req(ag, "HEARTBEAT pcA cpu=85 ram=10");
+    CHECK("vuot nguong bi ngat quang -> chua canh bao", ends_with(list_row(ad, "pcA"), " -"));
+    req(ag, "HEARTBEAT pcA cpu=80 ram=10");          /* Bằng ngưỡng: tính là vượt */
+    CHECK("2 heartbeat lien tiep >= nguong CPU -> cot canh bao 'cpu'",
+          ends_with(list_row(ad, "pcA"), " cpu"));
+    req(ag, "HEARTBEAT pcA cpu=90 ram=75");
+    req(ag, "HEARTBEAT pcA cpu=76 ram=99");
+    CHECK("CPU + RAM -> 'cpu,ram'; CPU 76 (>= 80-5) van giu canh bao",
+          ends_with(list_row(ad, "pcA"), " cpu,ram"));
+    req(ag, "HEARTBEAT pcA cpu=74 ram=99");
+    CHECK("CPU < nguong - 5 -> tat canh bao CPU", ends_with(list_row(ad, "pcA"), " ram"));
+
+    const char *r = req(ad, "ALERTS");
+    /* Các test trước có thể đã tạo cảnh báo (ngưỡng mặc định): chỉ xét 3 dòng mới nhất */
+    const char *first = strstr(r, "\r\n");
+    const char *expect3 = "0 pcA cpu off 74 80\r\n0 pcA ram on 99 70\r\n0 pcA cpu on 80 80\r\n";
+    if (first == NULL || strncmp(first + 2, expect3, strlen(expect3)) != 0)
+        fprintf(stderr, "       nhan: %.300s\n", r);
+    CHECK("ALERTS: 120 LIST <n>, moi nhat truoc, '<giay> <host> <cpu|ram> <on|off> <gia tri> <nguong>'",
+          strncmp(r, "120 LIST ", 9) == 0 && first && strncmp(first + 2, expect3, strlen(expect3)) == 0 &&
+          count_lines(r) == atoi(r + 9) + 1);
+
+    /* Máy offline -> bỏ cảnh báo, cột '-' */
+    close_client(ag);
+    CHECK("may offline -> cot canh bao '-'", ends_with(list_row(ad, "pcA"), " - - -"));
+    int ag2 = new_agent("pcA");
+    req(ag2, "HEARTBEAT pcA cpu=99 ram=99");
+    CHECK("ket noi lai -> dem lai tu dau", ends_with(list_row(ad, "pcA"), " -"));
+
+    /* Lịch sử chỉ giữ MAX_ALERT_EVENTS sự kiện gần nhất */
+    for (int i = 0; i < MAX_ALERT_EVENTS; i++) {     /* Mỗi vòng: bật rồi tắt = 2 sự kiện */
+        req(ag2, "HEARTBEAT pcA cpu=99 ram=1");
+        req(ag2, "HEARTBEAT pcA cpu=99 ram=1");
+        req(ag2, "HEARTBEAT pcA cpu=1 ram=1");
+    }
+    r = req(ad, "ALERTS");
+    if (count_lines(r) != MAX_ALERT_EVENTS + 1)
+        fprintf(stderr, "       nhan %d dong: %.200s\n", count_lines(r), r);
+    char head[32];
+    snprintf(head, sizeof(head), "120 LIST %d\r\n", MAX_ALERT_EVENTS);
+    CHECK("ALERTS: giu toi da MAX_ALERT_EVENTS dong", strncmp(r, head, strlen(head)) == 0 &&
+          count_lines(r) == MAX_ALERT_EVENTS + 1 && strstr(r, "0 pcA cpu off 1 80\r\n") == r + strlen(head));
+
+    int sv[2];                                      /* Gửi vào socket đã đóng: không crash */
+    socketpair(AF_UNIX, SOCK_STREAM, 0, sv);
+    close(sv[1]);
+    agent_send_alerts(sv[0]);
+    close(sv[0]);
+
+    close_client(ag2);
+    close_client(ad);
+    agent_set_alert_limits(DEFAULT_ALERT_CPU, DEFAULT_ALERT_RAM);
+}
+
 /* ==================== agents.c ==================== */
 
 static void test_agents_table(void)
@@ -621,6 +714,7 @@ int main(void)
     test_jobs();
     test_jobs_full();
     test_notify_multi();
+    test_alerts();
     test_agents_table();
 
     return test_summary("test_server");

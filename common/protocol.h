@@ -41,6 +41,7 @@
 #define CMD_LOGIN           "LOGIN"         /* LOGIN <username> <password> */
 #define CMD_LOGOUT          "LOGOUT"        /* LOGOUT */
 #define CMD_LIST_AGENTS     "LIST_AGENTS"   /* LIST_AGENTS */
+#define CMD_ALERTS          "ALERTS"        /* ALERTS - lịch sử cảnh báo vượt ngưỡng */
 #define CMD_NOTIFY          "NOTIFY"        /* NOTIFY <hostname> <nội dung...> */
 #define CMD_PS              "PS"            /* PS <hostname> */
 #define CMD_POWER           "POWER"         /* POWER <hostname> shutdown|reboot */
@@ -78,7 +79,7 @@
 #define RES_OK                  100     /* OK */
 #define RES_BYE                 101     /* BYE - trả lời QUIT */
 #define RES_LOGIN_OK            110     /* LOGIN_OK <username> */
-#define RES_LIST                120     /* LIST <n> + n dòng, mỗi dòng 1 máy */
+#define RES_LIST                120     /* LIST <n> + n dòng (máy, hoặc cảnh báo của ALERTS) */
 #define RES_RESULT              130     /* RESULT <n> + n dòng output của job */
 
 /* 2xx - Lỗi cú pháp / lệnh không tồn tại */

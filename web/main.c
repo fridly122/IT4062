@@ -16,6 +16,7 @@
  *   POST /api/login   user=..&pass=..      -> LOGIN tới server, tạo phiên (cookie "sid")
  *   POST /api/logout
  *   GET  /api/agents                       -> LIST_AGENTS
+ *   GET  /api/alerts                       -> ALERTS (lịch sử cảnh báo vượt ngưỡng)
  *   POST /api/job     type=..&host=..&arg=.. -> NOTIFY / PS / POWER / EXEC / KILL
  *
  * Mỗi kết nối HTTP được xử lý trong 1 thread riêng (pthread): 1 lệnh EXEC chờ tới 10 giây
@@ -258,16 +259,19 @@ static int api_logout(int fd, const HttpRequest *req)
     return 200;
 }
 
-/* Mỗi dòng LIST "<host> <status> <cpu> <ram> <ip> <last_seen> [<mem_used> <mem_total>]"
- * -> 1 object JSON. mem_used/mem_total (MB) = null nếu là "-" hoặc không có */
+/* Mỗi dòng LIST "<host> <status> <cpu> <ram> <ip> <last_seen> [<mem_used> <mem_total> <alert>]"
+ * -> 1 object JSON. mem_used/mem_total (MB) = null nếu là "-" hoặc không có;
+ * alert: mảng ["cpu"], ["ram"], ["cpu","ram"] hoặc [] */
 static void list_line_to_json(const char *line, void *ctx)
 {
     Buf *b = ctx;
     char host[MAX_HOSTNAME], status[16], cpu[8], ram[8], ip[48];
-    long seen, used = 0, total = 0;
-    if (sscanf(line, "%63s %15s %7s %7s %47s %ld %ld %ld", host, status, cpu, ram, ip, &seen,
-               &used, &total) < 6)
+    char used_s[24] = "-", total_s[24] = "-", alert[16] = "-";
+    long seen;
+    if (sscanf(line, "%63s %15s %7s %7s %47s %ld %23s %23s %15s", host, status, cpu, ram, ip,
+               &seen, used_s, total_s, alert) < 6)
         return;
+    long used = atol(used_s), total = atol(total_s);        /* "-" -> 0 */
     if (b->data[b->len - 1] == '}')
         buf_append(b, ",");
     buf_append(b, "{\"host\":");
@@ -279,12 +283,36 @@ static void list_line_to_json(const char *line, void *ctx)
     buf_json_str(b, ip);
     buf_printf(b, ",\"seen\":%ld,", seen);
     if (total > 0)
-        buf_printf(b, "\"mem_used\":%ld,\"mem_total\":%ld}", used, total);
+        buf_printf(b, "\"mem_used\":%ld,\"mem_total\":%ld,", used, total);
     else
-        buf_append(b, "\"mem_used\":null,\"mem_total\":null}");
+        buf_append(b, "\"mem_used\":null,\"mem_total\":null,");
+    buf_printf(b, "\"alert\":[%s%s%s]}", strstr(alert, "cpu") ? "\"cpu\"" : "",
+               strstr(alert, "cpu") && strstr(alert, "ram") ? "," : "",
+               strstr(alert, "ram") ? "\"ram\"" : "");
 }
 
-static int api_agents(int fd, const HttpRequest *req)
+/* Mỗi dòng ALERTS "<giây_trước> <host> cpu|ram on|off <giá_trị> <ngưỡng>" -> 1 object JSON */
+static void alert_line_to_json(const char *line, void *ctx)
+{
+    Buf *b = ctx;
+    long ago;
+    char host[MAX_HOSTNAME], metric[8], state[8];
+    int value, limit;
+    if (sscanf(line, "%ld %63s %7s %7s %d %d", &ago, host, metric, state, &value, &limit) != 6)
+        return;
+    if (b->data[b->len - 1] == '}')
+        buf_append(b, ",");
+    buf_printf(b, "{\"ago\":%ld,\"host\":", ago);
+    buf_json_str(b, host);
+    buf_printf(b, ",\"metric\":\"%s\",\"on\":%s,\"value\":%d,\"limit\":%d}",
+               strcmp(metric, "cpu") == 0 ? "cpu" : "ram", strcmp(state, "on") == 0 ? "true" : "false",
+               value, limit);
+}
+
+/* Gửi 1 lệnh trả nhiều dòng (LIST_AGENTS, ALERTS) qua kết nối dùng chung list_conn,
+ * ghép kết quả vào JSON {"ok":true,"<key>":[...]} và trả cho trình duyệt. */
+static int list_api(int fd, const HttpRequest *req, const char *cmd, const char *key,
+                    up_line_cb to_json)
 {
     char user[MAX_USERNAME], pass[MAX_PASSWORD];
     if (!session_get(req->sid, user, pass)) {
@@ -294,7 +322,8 @@ static int api_agents(int fd, const HttpRequest *req)
 
     Buf b;
     buf_init(&b);
-    buf_append(&b, "{\"ok\":true,\"agents\":[");
+    buf_printf(&b, "{\"ok\":true,\"%s\":[", key);
+    size_t start = b.len;
     char head[MAX_LINE];
     int code = UP_UNREACHABLE;
 
@@ -304,10 +333,9 @@ static int api_agents(int fd, const HttpRequest *req)
         if (!list_conn.open &&
             up_open(&list_conn, server_host, server_port, user, pass, LIST_TIMEOUT) != 0)
             break;
-        code = up_request(&list_conn, CMD_LIST_AGENTS, head, sizeof(head),
-                          list_line_to_json, &b);
+        code = up_request(&list_conn, cmd, head, sizeof(head), to_json, &b);
         if (code == UP_UNREACHABLE)     /* Bỏ phần đã ghép dở, thử lại */
-            b.data[b.len = strlen("{\"ok\":true,\"agents\":[")] = '\0';
+            b.data[b.len = start] = '\0';
     }
     pthread_mutex_unlock(&list_mu);
 
@@ -321,6 +349,16 @@ static int api_agents(int fd, const HttpRequest *req)
     }
     buf_free(&b);
     return status;
+}
+
+static int api_agents(int fd, const HttpRequest *req)
+{
+    return list_api(fd, req, CMD_LIST_AGENTS, "agents", list_line_to_json);
+}
+
+static int api_alerts(int fd, const HttpRequest *req)
+{
+    return list_api(fd, req, CMD_ALERTS, "alerts", alert_line_to_json);
 }
 
 /* Gom các dòng output của job thành mảng JSON */
@@ -415,6 +453,7 @@ static const Route routes[] = {
     { "/api/login",   "POST", api_login },
     { "/api/logout",  "POST", api_logout },
     { "/api/agents",  "GET",  api_agents },
+    { "/api/alerts",  "GET",  api_alerts },
     { "/api/job",     "POST", api_job },
 };
 
