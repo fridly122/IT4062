@@ -2,14 +2,14 @@
 """
 tests/coverage.py - Đo độ phủ code (line coverage) bằng gcov. Chạy: make coverage
 
-1. Build lại server, agent, admin và các unit test với cờ --coverage vào build/coverage/
+1. Build lại server, agent, admin, web và các unit test với cờ --coverage vào build/coverage/
    (mỗi file .c biên dịch riêng thành .o để gcov tìm được file .gcno/.gcda).
 2. Chạy unit test (tests/test_*.c), rồi kiểm thử tích hợp và hệ thống
-   (tests/integration_test.py, tests/system_test.py)
+   (tests/integration_test.py, tests/system_test.py, tests/web_test.py)
    dùng chính các file chạy vừa build (biến môi trường IT4062_BIN).
 3. Gọi gcov cho từng file, gộp kết quả (1 dòng được tính là đã chạy nếu chạy ở bất kỳ
    chương trình nào) và in 2 bảng:
-     - Unit test: chỉ tính các unit test, trên các module (không gồm 3 file main.c).
+     - Unit test: chỉ tính các unit test, trên các module (không gồm 4 file main.c).
      - Tổng: unit test + kiểm thử tích hợp, trên toàn bộ code C của project.
 Trả mã 1 nếu 1 trong 2 con số dưới MIN_COVERAGE.
 
@@ -30,7 +30,7 @@ GCOV = os.environ.get("GCOV", "gcov")
 MIN_COVERAGE = 90.0
 CFLAGS = ["-g", "-O0", "--coverage", "-DCOVERAGE", "-Wall", "-Wextra", "-Icommon"]
 
-MAINS = ["server/main.c", "agent/main.c", "admin/main.c"]
+MAINS = ["server/main.c", "agent/main.c", "admin/main.c", "web/main.c"]
 
 
 def srcs(pattern):
@@ -39,16 +39,19 @@ def srcs(pattern):
 
 COMMON = srcs("common/*.c")
 SERVER_LIB = [f for f in srcs("server/*.c") if f not in MAINS]
+WEB_LIB = [f for f in srcs("web/*.c") if f not in MAINS]
 
-# (tên chương trình, file .c, cờ thêm, là unit test?)
+# (tên chương trình, file .c, cờ thêm, là unit test?). bin/web dùng thread: thêm -pthread
 PROGRAMS = [
     ("server", srcs("server/*.c") + COMMON, [], False),
     ("agent", srcs("agent/*.c") + COMMON, [], False),
     ("admin", srcs("admin/*.c") + COMMON, [], False),
+    ("web", srcs("web/*.c") + COMMON, ["-pthread"], False),
     ("test_stream", ["tests/test_stream.c"] + COMMON, [], True),
     ("test_common", ["tests/test_common.c"] + COMMON, ["-Itests"], True),
     ("test_server", ["tests/test_server.c"] + SERVER_LIB + COMMON, ["-Iserver", "-Itests"], True),
     ("test_agent", ["tests/test_agent.c"] + COMMON, ["-Iagent", "-Itests"], True),
+    ("test_web", ["tests/test_web.c"] + WEB_LIB + COMMON, ["-Iweb", "-Itests"], True),
 ]
 
 
@@ -70,7 +73,11 @@ def build():
             # Đường dẫn tuyệt đối: gcov (chạy ở thư mục tạm) mới tìm thấy file nguồn
             run([CC] + CFLAGS + extra + ["-c", os.path.join(ROOT, src), "-o", obj])
             objs.append(obj)
-        run([CC, "--coverage", "-o", os.path.join(BUILD, "bin", name)] + objs)
+        link = ["-pthread"] if "-pthread" in extra else []
+        run([CC, "--coverage"] + link + ["-o", os.path.join(BUILD, "bin", name)] + objs)
+    # bin/web tìm giao diện ở ../web/index.html (cạnh thư mục chứa file chạy)
+    os.makedirs(os.path.join(BUILD, "web"))
+    shutil.copy(os.path.join(ROOT, "web", "index.html"), os.path.join(BUILD, "web"))
     print("Da build ban do coverage vao build/coverage/")
 
 
@@ -109,7 +116,7 @@ def collect(unit_only):
                 rel = os.path.relpath(os.path.realpath(os.path.join(ROOT, source)),
                                       os.path.realpath(ROOT))
                 if not rel.endswith(".c") or rel.split(os.sep)[0] not in (
-                        "common", "server", "agent", "admin"):
+                        "common", "server", "agent", "admin", "web"):
                     continue
                 dst = merged.setdefault(rel, {})
                 for ln, ex in lines.items():
@@ -163,6 +170,8 @@ def main():
     run([sys.executable, "tests/integration_test.py"], env=env)
     print("\n=== Kiem thu he thong ===")
     run([sys.executable, "tests/system_test.py"], env=env)
+    print("\n=== Kiem thu giao dien web ===")
+    run([sys.executable, "tests/web_test.py"], env=env)
     total = collect(unit_only=False)
 
     unit_pct, _ = report("Coverage UNIT TEST (cac module, khong gom main.c)", unit, exclude=MAINS)

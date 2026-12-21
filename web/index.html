@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<!--
+  web/index.html - Giao diện web của admin (do bin/web phục vụ tại http://localhost:8080)
+  HTML + CSS + JavaScript thuần, không dùng thư viện ngoài (chạy được khi không có Internet).
+  Trang gọi các API JSON của bin/web: /api/session, /api/login, /api/logout, /api/agents, /api/job
+-->
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giám sát phòng máy</title>
+<style>
+  :root {
+    --bg: #f3f5f9; --card: #ffffff; --text: #1d2433; --muted: #6b7486; --line: #e3e7ef;
+    --accent: #2f6fed; --accent-2: #e8effd; --ok: #1e9e5a; --ok-bg: #e3f6ec;
+    --warn: #d98a00; --bad: #d64545; --bad-bg: #fdeaea; --off: #9aa3b2;
+    --shadow: 0 1px 2px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.06);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); background: #fff;
+           color: var(--text); border-radius: 8px; padding: 6px 12px; }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: #245bd0; color: #fff; }
+  button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+  button.danger:hover:not(:disabled) { background: #b93636; color: #fff; }
+  input, textarea { font: inherit; width: 100%; padding: 9px 11px; border: 1px solid var(--line);
+                    border-radius: 8px; background: #fff; color: var(--text); }
+  input:focus, textarea:focus { outline: 2px solid var(--accent-2); border-color: var(--accent); }
+  .hidden { display: none !important; }
+
+  /* ---------- Đăng nhập ---------- */
+  #login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+  .login-card { width: 360px; background: var(--card); border-radius: 14px; box-shadow: var(--shadow);
+                padding: 28px; }
+  .login-card h1 { font-size: 20px; margin: 0 0 4px; }
+  .login-card p { color: var(--muted); margin: 0 0 20px; }
+  .login-card label { display: block; font-weight: 600; margin: 12px 0 6px; }
+  .login-card button { width: 100%; margin-top: 20px; padding: 10px; }
+  .error { color: var(--bad); margin-top: 12px; min-height: 20px; }
+
+  /* ---------- Thanh trên ---------- */
+  header { background: #172033; color: #fff; padding: 12px 24px; display: flex; align-items: center;
+           gap: 16px; position: sticky; top: 0; z-index: 5; }
+  header .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent);
+                 display: grid; place-items: center; font-weight: 700; }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: #aab4c8; font-size: 12px; }
+  header .right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+  header button { background: transparent; color: #fff; border-color: #3a4660; }
+  header button:hover:not(:disabled) { color: #fff; border-color: #fff; }
+  .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #aab4c8; }
+  .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .live.down i { background: var(--bad); }
+
+  main { padding: 20px 24px; display: grid; grid-template-columns: 1fr 320px; gap: 20px;
+         max-width: 1500px; margin: 0 auto; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+
+  /* ---------- Thống kê ---------- */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px; }
+  .stat .label { color: var(--muted); font-size: 12px; }
+  .stat .value { font-size: 26px; font-weight: 700; margin-top: 2px; }
+  .stat .value.ok { color: var(--ok); } .stat .value.off { color: var(--off); }
+
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+  .toolbar input { width: 240px; }
+  .toolbar .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .toolbar .seg button { border: 0; border-radius: 0; }
+  .toolbar .seg button.on { background: var(--accent-2); color: var(--accent); font-weight: 600; }
+  .toolbar .spacer { flex: 1; }
+
+  /* ---------- Thẻ máy ---------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }
+  .pc { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px;
+        border-top: 4px solid var(--ok); display: flex; flex-direction: column; gap: 10px; }
+  .pc.offline { border-top-color: var(--off); opacity: .75; }
+  .pc .top { display: flex; align-items: center; gap: 8px; }
+  .pc .name { font-weight: 700; font-size: 15px; word-break: break-all; }
+  .pill { margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px;
+          background: var(--ok-bg); color: var(--ok); text-transform: uppercase; }
+  .pc.offline .pill { background: #eef0f4; color: var(--off); }
+  .pc .meta { color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; }
+  .metric .row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+  .metric .row b { font-variant-numeric: tabular-nums; }
+  .bar { height: 7px; background: #edf0f5; border-radius: 99px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 99px; background: var(--ok); transition: width .4s; }
+  .bar i.mid { background: var(--warn); } .bar i.high { background: var(--bad); }
+  .spark { width: 100%; height: 34px; display: block; }
+  .actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .actions button { padding: 6px 2px; font-size: 12px; white-space: nowrap; }
+  .empty { background: var(--card); border-radius: 12px; padding: 40px; text-align: center;
+           color: var(--muted); box-shadow: var(--shadow); }
+
+  /* ---------- Nhật ký ---------- */
+  aside { background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px;
+          align-self: start; position: sticky; top: 74px; max-height: calc(100vh - 94px);
+          display: flex; flex-direction: column; }
+  aside h2 { font-size: 14px; margin: 0 0 10px; display: flex; justify-content: space-between; }
+  aside h2 button { padding: 2px 8px; font-size: 12px; }
+  #log { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .ev { font-size: 12px; border-left: 3px solid var(--line); padding: 2px 0 2px 8px; }
+  .ev .t { color: var(--muted); }
+  .ev.ok { border-left-color: var(--ok); } .ev.bad { border-left-color: var(--bad); }
+  .ev.info { border-left-color: var(--accent); }
+
+  /* ---------- Hộp thoại ---------- */
+  .modal-bg { position: fixed; inset: 0; background: rgba(15,22,36,.45); display: grid;
+              place-items: center; z-index: 20; padding: 20px; }
+  .modal { background: var(--card); border-radius: 14px; width: min(720px, 100%);
+           max-height: calc(100vh - 40px); display: flex; flex-direction: column; box-shadow: var(--shadow); }
+  .modal .mh { padding: 16px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; }
+  .modal .mh h3 { margin: 0; font-size: 16px; }
+  .modal .mh button { margin-left: auto; border: 0; font-size: 20px; line-height: 1; padding: 2px 8px; }
+  .modal .mb { padding: 16px 20px; overflow-y: auto; }
+  .modal .mf { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; gap: 8px;
+               justify-content: flex-end; }
+  .modal label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .note { background: #fff7e6; border: 1px solid #f3d9a4; color: #7a5300; padding: 8px 12px;
+          border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
+  .choice { display: flex; gap: 10px; margin-bottom: 12px; }
+  .choice label { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+                  font-weight: 500; cursor: pointer; }
+  .choice input { width: auto; margin-right: 6px; }
+  .result { margin-top: 14px; }
+  .status { padding: 8px 12px; border-radius: 8px; font-weight: 600; margin-bottom: 8px; }
+  .status.ok { background: var(--ok-bg); color: var(--ok); }
+  .status.bad { background: var(--bad-bg); color: var(--bad); }
+  .status.wait { background: var(--accent-2); color: var(--accent); }
+  pre.out { background: #0f1624; color: #d7e0f0; padding: 12px 14px; border-radius: 8px; margin: 0;
+            font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; overflow: auto; max-height: 50vh;
+            white-space: pre; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor;
+          border-right-color: transparent; border-radius: 50%; animation: s .8s linear infinite;
+          vertical-align: -2px; margin-right: 6px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+
+  #toast { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px;
+           z-index: 30; }
+  .toast { background: #172033; color: #fff; padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow);
+           max-width: 360px; animation: in .2s ease-out; }
+  @keyframes in { from { transform: translateY(8px); opacity: 0; } }
+</style>
+</head>
+<body>
+
+<!-- ==================== Màn hình đăng nhập ==================== -->
+<section id="login" class="hidden">
+  <form class="login-card" id="login-form">
+    <h1>Giám sát phòng máy</h1>
+    <p>Server: <b id="login-server">...</b></p>
+    <label for="user">Tài khoản</label>
+    <input id="user" autocomplete="username" required>
+    <label for="pass">Mật khẩu</label>
+    <input id="pass" type="password" autocomplete="current-password" required>
+    <button class="primary" type="submit" id="login-btn">Đăng nhập</button>
+    <div class="error" id="login-error"></div>
+  </form>
+</section>
+
+<!-- ==================== Màn hình chính ==================== -->
+<section id="app" class="hidden">
+  <header>
+    <div class="logo">IT</div>
+    <div>
+      <h1>Giám sát phòng máy</h1>
+      <div class="sub">Server <span id="srv"></span></div>
+    </div>
+    <div class="right">
+      <span class="live" id="live"><i></i><span id="live-text">Đang cập nhật</span></span>
+      <span id="who"></span>
+      <button id="logout">Đăng xuất</button>
+    </div>
+  </header>
+
+  <main>
+    <div>
+      <div class="stats">
+        <div class="stat"><div class="label">Tổng số máy</div><div class="value" id="s-total">0</div></div>
+        <div class="stat"><div class="label">Đang online</div><div class="value ok" id="s-on">0</div></div>
+        <div class="stat"><div class="label">Offline</div><div class="value off" id="s-off">0</div></div>
+        <div class="stat"><div class="label">CPU trung bình</div><div class="value" id="s-cpu">–</div></div>
+      </div>
+      <div class="toolbar">
+        <input id="search" placeholder="Tìm theo tên máy hoặc IP...">
+        <div class="seg" id="filter">
+          <button data-f="all" class="on">Tất cả</button>
+          <button data-f="online">Online</button>
+          <button data-f="offline">Offline</button>
+        </div>
+        <span class="spacer"></span>
+        <button class="primary" id="notify-all">Thông báo cả phòng</button>
+      </div>
+      <div class="grid" id="grid"></div>
+    </div>
+
+    <aside>
+      <h2>Nhật ký hoạt động <button id="clear-log">Xoá</button></h2>
+      <div id="log"></div>
+    </aside>
+  </main>
+</section>
+
+<!-- ==================== Hộp thoại ==================== -->
+<div class="modal-bg hidden" id="modal-bg">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="mh"><h3 id="m-title"></h3><button id="m-close" aria-label="Đóng">×</button></div>
+    <div class="mb" id="m-body"></div>
+    <div class="mf" id="m-foot"></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+
+/* ==================== Tiện ích ==================== */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const now = () => new Date().toLocaleTimeString("vi-VN");
+
+/* Gọi API: GET hoặc POST dạng form. 401 -> quay về màn hình đăng nhập */
+async function api(path, data) {
+  const opt = data ? { method: "POST", body: new URLSearchParams(data) } : {};
+  const res = await fetch(path, opt);
+  const json = await res.json().catch(() => ({ ok: false, error: "Phản hồi không hợp lệ" }));
+  if (res.status === 401 && path !== "/api/login") showLogin();
+  return { status: res.status, ...json };
+}
+
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  $("toast").appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+
+function log(kind, html) {
+  const e = document.createElement("div");
+  e.className = "ev " + kind;
+  e.innerHTML = `<span class="t">${now()}</span> ${html}`;
+  $("log").prepend(e);
+  while ($("log").children.length > 200) $("log").lastChild.remove();
+}
+
+/* Ý nghĩa các mã phản hồi của server (docs/protocol.md) */
+const CODE_TEXT = {
+  130: "Thành công",
+  201: "Sai cú pháp (tên máy hoặc nội dung không hợp lệ)",
+  300: "Phiên đăng nhập không còn hiệu lực",
+  305: "Không tìm thấy máy này",
+  306: "Máy đang offline (hoặc vừa mất kết nối)",
+  307: "Máy từ chối lệnh: agent chưa bật quyền (--allow-exec / --allow-power)",
+  308: "Đang chờ kết quả lệnh trước",
+  500: "Máy báo lỗi khi thực hiện lệnh",
+  502: "Máy không trả lời trong 10 giây",
+};
+const JOB_NAME = { NOTIFY: "Thông báo", PS: "Xem tiến trình", POWER: "Nguồn", EXEC: "Chạy lệnh" };
+
+/* ==================== Đăng nhập ==================== */
+let user = "";
+
+function showLogin() {
+  stopPolling();
+  $("app").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("user").focus();
+}
+
+async function showApp(u) {
+  user = u;
+  $("who").textContent = "👤 " + u;
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  log("info", `Đăng nhập với tài khoản <b>${esc(u)}</b>`);
+  startPolling();
+}
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("login-btn").disabled = true;
+  $("login-error").textContent = "";
+  try {
+    const r = await api("/api/login", { user: $("user").value, pass: $("pass").value });
+    if (r.ok) { $("pass").value = ""; showApp(r.user); }
+    else $("login-error").textContent = r.error || "Đăng nhập thất bại";
+  } catch (err) {
+    $("login-error").textContent = "Không kết nối được tới bin/web";
+  }
+  $("login-btn").disabled = false;
+});
+
+$("logout").addEventListener("click", async () => {
+  await api("/api/logout", {});
+  machines = new Map();
+  $("grid").innerHTML = "";
+  showLogin();
+});
+
+/* ==================== Danh sách máy ==================== */
+let machines = new Map();       // host -> {status, cpu, ram, ip, seen, hist: [cpu...]}
+let filter = "all";
+let timer = null;
+let lastOk = true;
+
+function startPolling() { refresh(); timer = setInterval(refresh, 2000); }
+function stopPolling() { clearInterval(timer); timer = null; }
+
+async function refresh() {
+  let r;
+  try { r = await api("/api/agents"); } catch (e) { r = { ok: false, error: "Mất kết nối tới bin/web" }; }
+  setLive(r.ok, r.error);
+  if (!r.ok) return;
+
+  const seen = new Set();
+  const first = machines.size === 0;          // Lần tải đầu: không báo "máy mới"
+  for (const a of r.agents) {
+    seen.add(a.host);
+    const old = machines.get(a.host);
+    if (old && old.status !== a.status)
+      log(a.status === "online" ? "ok" : "bad",
+          `Máy <b>${esc(a.host)}</b> chuyển sang <b>${a.status}</b>`);
+    if (!old && !first)
+      log("info", `Máy mới kết nối: <b>${esc(a.host)}</b> (${esc(a.ip)})`);
+    const hist = old ? old.hist : [];
+    if (a.status === "online" && a.cpu !== null) hist.push(a.cpu);
+    while (hist.length > 30) hist.shift();
+    machines.set(a.host, { ...a, hist });
+  }
+  for (const h of [...machines.keys()]) if (!seen.has(h)) machines.delete(h);
+  render();
+}
+
+function setLive(ok, err) {
+  $("live").classList.toggle("down", !ok);
+  $("live-text").textContent = ok ? "Đang cập nhật (2 giây/lần)" : (err || "Mất kết nối");
+  if (ok !== lastOk) log(ok ? "ok" : "bad", ok ? "Đã kết nối lại server giám sát" : esc(err || "Mất kết nối"));
+  lastOk = ok;
+}
+
+function level(v) { return v >= 80 ? "high" : v >= 50 ? "mid" : ""; }
+
+function metric(label, v) {
+  const val = v === null || v === undefined ? "–" : v + "%";
+  const w = v === null || v === undefined ? 0 : v;
+  return `<div class="metric"><div class="row"><span>${label}</span><b>${val}</b></div>
+          <div class="bar"><i class="${level(w)}" style="width:${w}%"></i></div></div>`;
+}
+
+/* Biểu đồ nhỏ % CPU 30 lần cập nhật gần nhất (1 phút) */
+function spark(hist) {
+  if (hist.length < 2) return `<svg class="spark"></svg>`;
+  const W = 240, H = 34;
+  const pts = hist.map((v, i) => `${(i / (hist.length - 1)) * W},${H - 2 - (v / 100) * (H - 4)}`);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <polyline points="0,${H} ${pts.join(" ")} ${W},${H}" fill="#e8effd" stroke="none"/>
+    <polyline points="${pts.join(" ")}" fill="none" stroke="#2f6fed" stroke-width="1.5"/></svg>`;
+}
+
+function render() {
+  const all = [...machines.values()];
+  const on = all.filter((m) => m.status === "online");
+  $("s-total").textContent = all.length;
+  $("s-on").textContent = on.length;
+  $("s-off").textContent = all.length - on.length;
+  const cpus = on.filter((m) => m.cpu !== null).map((m) => m.cpu);
+  $("s-cpu").textContent = cpus.length ? Math.round(cpus.reduce((a, b) => a + b, 0) / cpus.length) + "%" : "–";
+
+  const q = $("search").value.trim().toLowerCase();
+  const list = all
+    .filter((m) => filter === "all" || m.status === filter)
+    .filter((m) => !q || m.host.toLowerCase().includes(q) || m.ip.includes(q))
+    .sort((a, b) => (a.status === b.status ? a.host.localeCompare(b.host) : a.status === "online" ? -1 : 1));
+
+  if (list.length === 0) {
+    $("grid").innerHTML = `<div class="empty">${all.length ? "Không có máy nào khớp bộ lọc."
+      : "Chưa có máy nào kết nối.<br>Chạy <code>./bin/agent &lt;server&gt; 5500</code> trên máy trong phòng lab."}</div>`;
+    return;
+  }
+  $("grid").innerHTML = list.map((m) => {
+    const off = m.status !== "online";
+    const h = esc(m.host);
+    return `<div class="pc ${off ? "offline" : ""}">
+      <div class="top"><span class="name">${h}</span><span class="pill">${m.status}</span></div>
+      <div class="meta"><span>${esc(m.ip)}</span><span>${off ? "mất liên lạc " : "cập nhật "}${m.seen}s trước</span></div>
+      ${metric("CPU", m.cpu)}${metric("RAM", m.ram)}${spark(m.hist)}
+      <div class="actions">
+        <button data-a="NOTIFY" data-h="${h}" ${off ? "disabled" : ""}>Thông báo</button>
+        <button data-a="PS" data-h="${h}" ${off ? "disabled" : ""}>Tiến trình</button>
+        <button data-a="POWER" data-h="${h}" ${off ? "disabled" : ""}>Nguồn</button>
+        <button data-a="EXEC" data-h="${h}" ${off ? "disabled" : ""}>Lệnh</button>
+      </div></div>`;
+  }).join("");
+}
+
+$("search").addEventListener("input", render);
+$("filter").addEventListener("click", (e) => {
+  if (!e.target.dataset.f) return;
+  filter = e.target.dataset.f;
+  for (const b of $("filter").children) b.classList.toggle("on", b === e.target);
+  render();
+});
+$("clear-log").addEventListener("click", () => ($("log").innerHTML = ""));
+$("grid").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-a]");
+  if (b) openAction(b.dataset.a, b.dataset.h);
+});
+
+/* ==================== Lệnh điều khiển ==================== */
+function modal(title, body, buttons) {
+  $("m-title").textContent = title;
+  $("m-body").innerHTML = body;
+  $("m-foot").innerHTML = "";
+  for (const [text, cls, fn] of buttons) {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (cls) b.className = cls;
+    b.addEventListener("click", fn);
+    $("m-foot").appendChild(b);
+  }
+  $("modal-bg").classList.remove("hidden");
+  const first = $("m-body").querySelector("textarea, input[type=text]");
+  if (first) first.focus();
+}
+function closeModal() { $("modal-bg").classList.add("hidden"); }
+$("m-close").addEventListener("click", closeModal);
+$("modal-bg").addEventListener("click", (e) => { if (e.target === $("modal-bg")) closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+/* Gửi 1 job, trả {code, lines, error} */
+async function runJob(type, host, arg) {
+  try {
+    const r = await api("/api/job", { type, host, arg: arg || "" });
+    if (!r.ok) return { code: r.status, lines: [], error: r.error };
+    return { code: r.code, lines: r.lines || [] };
+  } catch (e) {
+    return { code: 0, lines: [], error: "Mất kết nối tới bin/web" };
+  }
+}
+
+function describe(res) { return res.error || CODE_TEXT[res.code] || ("Mã " + res.code); }
+
+/* Chạy job và hiện kết quả trong vùng #m-result của hộp thoại */
+async function jobInModal(type, host, arg, buttons) {
+  for (const b of buttons) b.disabled = true;
+  const box = $("m-result");
+  box.innerHTML = `<div class="status wait"><span class="spin"></span>Đang chờ máy ${esc(host)} trả lời (tối đa 10 giây)...</div>`;
+  const t0 = performance.now();
+  const res = await runJob(type, host, arg);
+  const ms = Math.round(performance.now() - t0);
+  const ok = res.code === 130;
+  box.innerHTML = `<div class="status ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"} ${esc(describe(res))}
+      <span style="font-weight:400;opacity:.7"> · ${ms} ms</span></div>` +
+    (res.lines.length ? `<pre class="out">${esc(res.lines.join("\n"))}</pre>` : "");
+  log(ok ? "ok" : "bad", `${JOB_NAME[type]} → <b>${esc(host)}</b>${arg ? ": " + esc(arg) : ""} — ${esc(describe(res))}`);
+  for (const b of buttons) b.disabled = false;
+  return res;
+}
+
+function openAction(type, host) {
+  const result = `<div class="result" id="m-result"></div>`;
+  if (type === "NOTIFY") {
+    modal(`Gửi thông báo tới ${host}`,
+      `<label for="m-text">Nội dung thông báo</label>
+       <textarea id="m-text" rows="3" placeholder="Ví dụ: Còn 10 phút nữa hết giờ thực hành, các bạn lưu bài."></textarea>${result}`,
+      [["Đóng", "", closeModal], ["Gửi", "primary", function () {
+        const t = $("m-text").value.trim();
+        if (!t) return $("m-text").focus();
+        jobInModal("NOTIFY", host, t, [this]);
+      }]]);
+  } else if (type === "PS") {
+    modal(`Tiến trình trên ${host}`, result, [["Làm mới", "", function () { jobInModal("PS", host, "", [this]); }],
+                                              ["Đóng", "primary", closeModal]]);
+    jobInModal("PS", host, "", []);
+  } else if (type === "POWER") {
+    modal(`Nguồn máy ${host}`,
+      `<div class="note">Mặc định agent chỉ <b>giả lập</b> (trả về "SIMULATED ..."). Chỉ khi agent chạy với
+       <code>--allow-power</code> (và quyền root) máy mới tắt / khởi động lại thật.</div>
+       <div class="choice">
+         <label><input type="radio" name="pw" value="shutdown" checked>Tắt máy</label>
+         <label><input type="radio" name="pw" value="reboot">Khởi động lại</label>
+       </div>${result}`,
+      [["Huỷ", "", closeModal], ["Thực hiện", "danger", function () {
+        const act = document.querySelector("input[name=pw]:checked").value;
+        if (confirm(`Xác nhận ${act === "shutdown" ? "TẮT" : "KHỞI ĐỘNG LẠI"} máy ${host}?`))
+          jobInModal("POWER", host, act, [this]);
+      }]]);
+  } else if (type === "EXEC") {
+    modal(`Chạy lệnh trên ${host}`,
+      `<div class="note">Agent phải chạy với <code>--allow-exec</code>, nếu không sẽ từ chối. Lệnh chạy bằng
+       <code>/bin/sh -c</code>, tối đa 5 giây, tối đa 200 dòng output. Mọi lệnh đều được server ghi log.</div>
+       <label for="m-cmd">Câu lệnh</label>
+       <input id="m-cmd" type="text" placeholder="Ví dụ: uptime, df -h, ls -la /tmp" spellcheck="false">${result}`,
+      [["Đóng", "", closeModal], ["Chạy", "primary", function () {
+        const c = $("m-cmd").value.trim();
+        if (!c) return $("m-cmd").focus();
+        if (confirm(`Chạy "${c}" trên máy ${host}?`)) jobInModal("EXEC", host, c, [this]);
+      }]]);
+    $("m-cmd").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") $("m-foot").lastChild.click();
+    });
+  }
+}
+
+/* Thông báo cho mọi máy online cùng lúc (mỗi máy 1 job, chạy song song) */
+$("notify-all").addEventListener("click", () => {
+  const on = [...machines.values()].filter((m) => m.status === "online").map((m) => m.host);
+  if (!on.length) return toast("Không có máy nào online.");
+  modal(`Thông báo cả phòng (${on.length} máy online)`,
+    `<label for="m-text">Nội dung thông báo</label>
+     <textarea id="m-text" rows="3" placeholder="Ví dụ: Hết giờ thực hành, vui lòng lưu bài và tắt máy."></textarea>
+     <div class="result" id="m-result"></div>`,
+    [["Đóng", "", closeModal], ["Gửi tất cả", "primary", async function () {
+      const t = $("m-text").value.trim();
+      if (!t) return $("m-text").focus();
+      this.disabled = true;
+      $("m-result").innerHTML = `<div class="status wait"><span class="spin"></span>Đang gửi tới ${on.length} máy...</div>`;
+      const res = await Promise.all(on.map((h) => runJob("NOTIFY", h, t).then((r) => [h, r])));
+      const okN = res.filter(([, r]) => r.code === 130).length;
+      $("m-result").innerHTML = `<div class="status ${okN === on.length ? "ok" : "bad"}">Đã gửi ${okN}/${on.length} máy</div>
+        <pre class="out">${esc(res.map(([h, r]) => (r.code === 130 ? "✓ " : "✗ ") + h + "  " + describe(r)).join("\n"))}</pre>`;
+      log(okN === on.length ? "ok" : "bad", `Thông báo cả phòng: ${esc(t)} — ${okN}/${on.length} máy`);
+      this.disabled = false;
+    }]]);
+});
+
+/* ==================== Khởi động ==================== */
+(async () => {
+  try {
+    const s = await api("/api/session");
+    $("login-server").textContent = s.server;
+    $("srv").textContent = s.server;
+    if (s.logged_in) showApp(s.user); else showLogin();
+  } catch (e) {
+    showLogin();
+    $("login-error").textContent = "Không kết nối được tới bin/web";
+  }
+})();
+</script>
+</body>
+</html>
