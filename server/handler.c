@@ -285,8 +285,20 @@ static void cmd_list_agents(Client *cl, int argc)
     agent_send_list(cl->conn.fd);
 }
 
+/* PID của KILL: 1..9 chữ số, >= 2 (không cho kết thúc tiến trình 1 - init/launchd) */
+static int valid_pid(const char *s)
+{
+    int n = (int)strlen(s);
+    if (n < 1 || n > 9)
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (!isdigit((unsigned char)s[i]))
+            return 0;
+    return atoi(s) >= 2;
+}
+
 /* NOTIFY <host> <nội dung...> | PS <host> | POWER <host> shutdown|reboot |
- * EXEC <host> <câu lệnh...>
+ * EXEC <host> <câu lệnh...> | KILL <host> <pid>
  * Tạo job, gửi "JOB <id> <loại> [tham số]" xuống agent. Admin CHƯA nhận phản hồi:
  * kết quả được gửi khi agent trả END (xem jobs.c). */
 static void cmd_control(Client *cl, int argc, char *argv[])
@@ -300,6 +312,8 @@ static void cmd_control(Client *cl, int argc, char *argv[])
         ok = argc == 3 && valid_text(arg);
     else if (strcmp(type, CMD_PS) == 0)
         ok = argc == 2;
+    else if (strcmp(type, CMD_KILL) == 0)
+        ok = argc == 3 && valid_pid(arg);
     else    /* POWER */
         ok = argc == 3 && (strcmp(arg, POWER_SHUTDOWN) == 0 ||
                            strcmp(arg, POWER_REBOOT) == 0);
@@ -426,7 +440,8 @@ int handle_line(Client *cl, const char *line)
 
     /* 1. Lệnh có tồn tại không */
     int is_control = strcmp(cmd, CMD_NOTIFY) == 0 || strcmp(cmd, CMD_PS) == 0 ||
-                     strcmp(cmd, CMD_POWER) == 0 || strcmp(cmd, CMD_EXEC) == 0;
+                     strcmp(cmd, CMD_POWER) == 0 || strcmp(cmd, CMD_EXEC) == 0 ||
+                     strcmp(cmd, CMD_KILL) == 0;
     int known = is_control ||
                 strcmp(cmd, CMD_HELLO) == 0 || strcmp(cmd, CMD_HEARTBEAT) == 0 ||
                 strcmp(cmd, CMD_OUT) == 0 || strcmp(cmd, CMD_END) == 0 ||

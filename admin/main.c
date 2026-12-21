@@ -11,9 +11,10 @@
  *   5. Tắt / khởi động lại    -> POWER <hostname> shutdown|reboot
  *   6. Chạy lệnh từ xa        -> EXEC <hostname> <câu lệnh...>
  *   7. Đăng xuất              -> LOGOUT
+ *   8. Kết thúc tiến trình    -> KILL <hostname> <pid>
  *   0. Thoát                  -> QUIT
  *
- * Lệnh 3-6 là "job": server chuyển xuống agent, chờ agent làm xong rồi mới trả
+ * Lệnh 3-6, 8 là "job": server chuyển xuống agent, chờ agent làm xong rồi mới trả
  * "130 RESULT <n>" + n dòng (tối đa JOB_TIMEOUT giây), xem docs/protocol.md mục 4.
  */
 
@@ -256,7 +257,9 @@ static void print_job_error(int code, const char *resp)
     case RES_AGENT_NOT_FOUND: printf("=> Khong tim thay may nay (chua tung ket noi).\n"); break;
     case RES_AGENT_OFFLINE:   printf("=> May dang offline (hoac vua mat ket noi).\n"); break;
     case RES_FORBIDDEN:       printf("=> May tu choi lenh nay (agent chua bat quyen "
-                                     "--allow-power / --allow-exec).\n"); break;
+                                     "--allow-power / --allow-exec, hoac khong du quyen "
+                                     "ket thuc tien trinh do).\n"); break;
+    case RES_NO_SUCH_PROCESS: printf("=> Khong co tien trinh voi PID nay tren may do.\n"); break;
     case RES_BUSY:            printf("=> Dang cho ket qua cua lenh truoc.\n"); break;
     case RES_AGENT_TIMEOUT:   printf("=> May khong tra loi trong %d giay.\n", JOB_TIMEOUT); break;
     default:                  printf("=> Loi: %s\n", resp); break;
@@ -311,6 +314,7 @@ static void do_ps(Conn *c)
     char cmd[MAX_HOSTNAME + 16];
     snprintf(cmd, sizeof(cmd), "%s %s", CMD_PS, host);
     run_job(c, cmd);
+    printf("(Muon ket thuc 1 tien trinh: chon muc 8 va nhap PID o cot dau.)\n");
 }
 
 /* 5. Tắt / khởi động lại máy */
@@ -359,6 +363,28 @@ static void do_exec(Conn *c)
     }
     char cmd[MAX_LINE + MAX_HOSTNAME + 16];
     snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_EXEC, host, command);
+    run_job(c, cmd);
+}
+
+/* 8. Kết thúc tiến trình (xem PID bằng mục 4) */
+static void do_kill(Conn *c)
+{
+    char host[MAX_HOSTNAME], pid[MAX_LINE];
+    if (choose_agent(host, sizeof(host)) < 0 || read_input("PID (xem o muc 4): ", pid, sizeof(pid)) < 0)
+        return;
+    if (pid[0] == '\0' || strspn(pid, "0123456789") != strlen(pid) || strlen(pid) > 9 ||
+        atoi(pid) < 2) {
+        printf("=> PID phai la so nguyen >= 2.\n");
+        return;
+    }
+    char question[MAX_LINE];
+    snprintf(question, sizeof(question), "Ket thuc tien trinh %s tren may %s?", pid, host);
+    if (!confirm(question)) {
+        printf("=> Da huy.\n");
+        return;
+    }
+    char cmd[MAX_HOSTNAME + 32];
+    snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_KILL, host, pid);
     run_job(c, cmd);
 }
 
@@ -411,6 +437,7 @@ int main(int argc, char *argv[])
         printf("5. Tat / khoi dong lai may\n");
         printf("6. Chay lenh tu xa\n");
         printf("7. Dang xuat\n");
+        printf("8. Ket thuc tien trinh\n");
         printf("0. Thoat\n");
         if (read_input("Chon: ", choice, sizeof(choice)) < 0)
             break;                      /* Ctrl+D: coi như chọn Thoát */
@@ -429,6 +456,8 @@ int main(int argc, char *argv[])
             do_exec(&conn);
         else if (strcmp(choice, "7") == 0)
             do_logout(&conn);
+        else if (strcmp(choice, "8") == 0)
+            do_kill(&conn);
         else if (strcmp(choice, "0") == 0)
             break;
         else

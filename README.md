@@ -59,7 +59,7 @@ Hệ thống gồm 4 chương trình viết bằng C, giao tiếp với nhau qua
 ├── agent/      # Mã nguồn agent
 │   ├── main.c      # Đăng ký, heartbeat, nhận JOB
 │   ├── sysinfo.c   # Đọc % CPU, % RAM thật: /proc (Linux), API Mach (macOS)
-│   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC (fork + pipe, timeout 5s)
+│   └── jobs.c      # Thực hiện NOTIFY, PS, POWER, EXEC, KILL (fork + pipe, timeout 5s)
 ├── admin/      # Mã nguồn admin
 │   └── main.c
 ├── web/        # Giao diện web (bin/web)
@@ -129,9 +129,10 @@ make clean      # xoá thư mục bin/ và build/
     popup (`osascript` trên macOS, `notify-send` trên Linux nếu có).
 - `admin`: tài khoản mặc định trong `accounts.txt` là `admin` / `123456`. Menu:
   `1` đăng nhập · `2` xem danh sách · `3` gửi thông báo · `4` xem tiến trình ·
-  `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất · `0` thoát.
-  Ở mục 3–6, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
-  Mục 5–6 hỏi xác nhận `y/n` trước khi gửi.
+  `5` tắt/khởi động lại · `6` chạy lệnh từ xa · `7` đăng xuất ·
+  `8` kết thúc tiến trình (theo PID xem ở mục 4) · `0` thoát.
+  Ở các mục điều khiển, chọn máy bằng STT của lần xem danh sách gần nhất hoặc gõ hostname.
+  Mục 5, 6, 8 hỏi xác nhận `y/n` trước khi gửi.
 
 - `web`: giao diện web, mở `http://localhost:8080` (hoặc `http_port`) trên trình duyệt, đăng nhập
   bằng tài khoản admin của server. Chạy từ thư mục gốc của project (để đọc `web/index.html`).

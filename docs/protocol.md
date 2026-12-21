@@ -14,6 +14,7 @@ Hai file phải luôn khớp nhau.
 
 **Thay đổi ở phiên bản 3:**
 - `HELLO` có thêm tham số `<khoá>` để server **xác thực agent** (mục 3.1).
+- Thêm lệnh `KILL` kết thúc tiến trình (mục 4.6) và mã `309 NO_SUCH_PROCESS`.
 
 ---
 
@@ -96,6 +97,7 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | `AGENT_TIMEOUT`      | 15 giây  | Quá thời gian này không nhận heartbeat → server coi máy `offline` |
 | `JOB_TIMEOUT`        | 10 giây  | Server chờ agent trả kết quả 1 job tối đa bao lâu              |
 | `EXEC_TIMEOUT`       | 5 giây   | Agent chạy lệnh của `PS`/`EXEC` tối đa bao lâu, quá thì dừng lệnh |
+| `KILL_WAIT_MS`       | 2000 ms  | `KILL`: chờ tiến trình tự thoát sau `SIGTERM`, quá thì `SIGKILL` |
 | `MAX_JOB_LINES`      | 200 dòng | Số dòng output tối đa server giữ lại cho 1 job                 |
 
 ---
@@ -128,6 +130,7 @@ Một kết nối chỉ có 1 vai trò. Lệnh dành cho vai trò khác sẽ b�
 | 306 | `AGENT_OFFLINE`     | `RES_AGENT_OFFLINE`     | Máy đang offline, hoặc mất kết nối trong lúc chạy job            |
 | 307 | `FORBIDDEN`         | `RES_FORBIDDEN`         | Agent từ chối lệnh (chưa bật quyền `POWER`/`EXEC`)              |
 | 308 | `BUSY`              | `RES_BUSY`              | Admin gửi lệnh khi đang chờ kết quả 1 job khác                  |
+| 309 | `NO_SUCH_PROCESS`   | `RES_NO_SUCH_PROCESS`   | `KILL`: máy không có tiến trình với PID đó                      |
 | 500 | `SERVER_ERR`        | `RES_SERVER_ERR`        | Lỗi nội bộ của server hoặc agent                                |
 | 501 | `SERVER_FULL`       | `RES_SERVER_FULL`       | Server đã đủ số kết nối tối đa, server đóng kết nối ngay sau đó  |
 | 502 | `AGENT_TIMEOUT`     | `RES_AGENT_TIMEOUT`     | Agent không trả kết quả job trong `JOB_TIMEOUT` = 10 giây        |
@@ -287,7 +290,7 @@ chờ job không (308) → đúng cú pháp không (201) → có quyền / đún
 Admin không kết nối thẳng tới agent: server **chuyển tiếp** lệnh. Mỗi lệnh điều khiển là 1 **job**.
 
 ```
-admin --NOTIFY/PS/POWER/EXEC--> server --JOB <id> ...--> agent
+admin --NOTIFY/PS/POWER/EXEC/KILL--> server --JOB <id> ...--> agent
 admin <--130 RESULT <n> + n dòng-- server <--OUT <id> ... (0..n lần) + END <id> ...-- agent
 ```
 
@@ -310,7 +313,7 @@ Quy tắc:
 - `OUT`/`END` mang `<job_id>` không tồn tại (job đã xong, đã quá hạn hoặc bị huỷ) hoặc không
   phải của agent đó → server **bỏ qua, không phản hồi** (chỉ ghi log).
 
-Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job):
+Các lỗi chung cho mọi lệnh điều khiển (trả ngay, không tạo job):
 
 | Mã | Khi nào |
 |----|---------|
@@ -402,7 +405,29 @@ Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job
 > agent phải chủ động bật `--allow-exec`, server chỉ nhận lệnh từ admin đã đăng nhập và ghi log
 > mọi lệnh. Khi chạy qua Internet, chỉ mở port của server cho IP tin cậy.
 
-### 4.6. `JOB`, `OUT`, `END` — giữa server và agent
+### 4.6. `KILL` — kết thúc 1 tiến trình
+
+- **Ai gửi:** admin đã đăng nhập (thường sau khi xem `PS` để biết PID).
+- **Cú pháp:** `KILL <hostname> <pid>` — `<pid>`: 1–9 chữ số, ≥ 2 (không cho phép PID 1,
+  tiến trình gốc của hệ điều hành).
+- **Ý nghĩa:** agent gửi `SIGTERM` (tiến trình có cơ hội tự dọn dẹp), chờ tối đa
+  `KILL_WAIT_MS` = 2 giây; nếu vẫn chạy thì gửi `SIGKILL` (không chặn được).
+  - Agent chỉ kết thúc được tiến trình **cùng user** với agent (trừ khi chạy agent bằng root);
+    agent từ chối kết thúc chính nó.
+  - Không cần cờ quyền: thấp hơn nhiều so với `EXEC` (không chạy được lệnh tuỳ ý).
+- **Kết quả:** `130 RESULT 1` + 1 dòng mô tả; `309 NO_SUCH_PROCESS` (không có PID đó);
+  `307 FORBIDDEN` (tiến trình của user khác, hoặc chính agent).
+- **Ví dụ:**
+  ```
+  admin  -> server: KILL lab1-pc01 4321
+  server -> agent : JOB 11 KILL 4321
+  agent  -> server: OUT 11 da ket thuc pid 4321 (chrome) bang SIGTERM
+  agent  -> server: END 11 100 OK
+  server -> admin : 130 RESULT 1
+  server -> admin : da ket thuc pid 4321 (chrome) bang SIGTERM
+  ```
+
+### 4.7. `JOB`, `OUT`, `END` — giữa server và agent
 
 | Lệnh  | Chiều           | Cú pháp                                    |
 |-------|-----------------|--------------------------------------------|
@@ -410,12 +435,13 @@ Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job
 |       |                 | `JOB <job_id> PS`                          |
 |       |                 | `JOB <job_id> POWER shutdown\|reboot`      |
 |       |                 | `JOB <job_id> EXEC <câu lệnh...>`          |
+|       |                 | `JOB <job_id> KILL <pid>`                  |
 | `OUT` | agent → server  | `OUT <job_id> <1 dòng output...>`, hoặc `OUT <job_id>` cho dòng trống |
 | `END` | agent → server  | `END <job_id> <mã> <TÊN_MÃ>`                |
 
 - Agent phải gửi `END` cho **mọi** `JOB` nhận được, kể cả khi từ chối (`307 FORBIDDEN`) hoặc
   lỗi (`500 SERVER_ERR`). `JOB` có loại lạ → `END <id> 201 BAD_SYNTAX`.
-- Mã trong `END`: `100 OK`, `201 BAD_SYNTAX`, `307 FORBIDDEN`, `500 SERVER_ERR`.
+- Mã trong `END`: `100 OK`, `201 BAD_SYNTAX`, `307 FORBIDDEN`, `309 NO_SUCH_PROCESS`, `500 SERVER_ERR`.
 - Thành công: server **không phản hồi** `OUT`/`END`. Lỗi: `201 BAD_SYNTAX` (sai định dạng),
   `303 NOT_REGISTERED` (kết nối không phải agent).
 - Mỗi dòng `OUT` (tính cả `OUT <id> ` và `\r\n`) không được vượt `MAX_LINE`; output dài hơn thì
@@ -438,6 +464,7 @@ Các lỗi chung cho cả 4 lệnh điều khiển (trả ngay, không tạo job
 | `PS`          | admin        | `PS <hostname>`                        | `130 RESULT <n>` + n dòng |
 | `POWER`       | admin        | `POWER <hostname> shutdown\|reboot`    | `130 RESULT <n>` + n dòng |
 | `EXEC`        | admin        | `EXEC <hostname> <câu lệnh...>`        | `130 RESULT <n>` + n dòng |
+| `KILL`        | admin        | `KILL <hostname> <pid>`                | `130 RESULT 1` + 1 dòng |
 | `QUIT`        | agent, admin | `QUIT`                                 | `101 BYE`            |
 | `JOB`         | server → agent | `JOB <job_id> <loại> [tham số...]`   | agent trả `OUT`... + `END` |
 

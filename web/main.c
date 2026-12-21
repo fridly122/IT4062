@@ -16,7 +16,7 @@
  *   POST /api/login   user=..&pass=..      -> LOGIN tới server, tạo phiên (cookie "sid")
  *   POST /api/logout
  *   GET  /api/agents                       -> LIST_AGENTS
- *   POST /api/job     type=..&host=..&arg=.. -> NOTIFY / PS / POWER / EXEC
+ *   POST /api/job     type=..&host=..&arg=.. -> NOTIFY / PS / POWER / EXEC / KILL
  *
  * Mỗi kết nối HTTP được xử lý trong 1 thread riêng (pthread): 1 lệnh EXEC chờ tới 10 giây
  * không làm treo việc cập nhật bảng máy. Chỉ nghe trên 127.0.0.1 (máy chạy bin/web) vì
@@ -356,6 +356,9 @@ static int api_job(int fd, const HttpRequest *req)
     else if (strcmp(type, CMD_POWER) == 0 &&
              (strcmp(arg, POWER_SHUTDOWN) == 0 || strcmp(arg, POWER_REBOOT) == 0))
         snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_POWER, host, arg);
+    else if (strcmp(type, CMD_KILL) == 0 && arg[0] && strspn(arg, "0123456789") == strlen(arg) &&
+             strlen(arg) <= 9)
+        snprintf(cmd, sizeof(cmd), "%s %s %s", CMD_KILL, host, arg);
     else if ((strcmp(type, CMD_NOTIFY) == 0 || strcmp(type, CMD_EXEC) == 0) && clean_text(arg))
         snprintf(cmd, sizeof(cmd), "%s %s %s", type, host, arg);
     else {

@@ -2,7 +2,8 @@
  * tests/test_agent.c - Unit test cho agent: jobs.c (thực hiện JOB) và sysinfo.c (CPU/RAM)
  *
  * - #include thẳng file .c để test được cả các hàm static (run_command, trim_utf8_tail...).
- * - EXEC_TIMEOUT được đổi thành 1 giây để test "lệnh chạy quá lâu" không phải chờ 5 giây.
+ * - EXEC_TIMEOUT được đổi thành 1 giây để test "lệnh chạy quá lâu" không phải chờ 5 giây,
+ *   KILL_WAIT_MS thành 0,5 giây.
  * - POWER thật và PS lỗi được test bằng chương trình GIẢ (shutdown, ps, head) trong 1 thư
  *   mục tạm, đặt PATH chỉ gồm thư mục đó -> không bao giờ chạy lệnh shutdown thật.
  *
@@ -12,6 +13,8 @@
 #include "protocol.h"
 #undef EXEC_TIMEOUT
 #define EXEC_TIMEOUT 1
+#undef KILL_WAIT_MS
+#define KILL_WAIT_MS 500
 
 #include "../agent/jobs.c"
 #include "../agent/sysinfo.c"
@@ -257,6 +260,64 @@ static void test_exec(void)
           is(r, "OUT 18 [killed after 1s]\r\nEND 18 100 OK\r\n"));
 }
 
+/* Tạo tiến trình con chỉ nằm chờ; ignore_term = 1 thì bỏ qua SIGTERM */
+static pid_t spawn_sleeper(int ignore_term)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        signal(SIGTERM, ignore_term ? SIG_IGN : SIG_DFL);
+        for (;;)
+            pause();
+    }
+    usleep(100000);                     /* Chờ con kịp đặt signal handler */
+    return pid;
+}
+
+static void test_kill(void)
+{
+    AgentOptions opt = { 0, 0, 0 };
+    char line[64], expect[160];
+
+    /* Tiến trình thoát khi nhận SIGTERM. Nó là con của test nên thành zombie tới khi
+     * waitpid: agent phải coi zombie là đã kết thúc. */
+    pid_t p = spawn_sleeper(0);
+    snprintf(line, sizeof(line), "JOB 30 KILL %d", (int)p);
+    const char *r = job(line, &opt, NULL);
+    snprintf(expect, sizeof(expect), "OUT 30 da ket thuc pid %d (", (int)p);
+    CHECK("KILL: SIGTERM -> tien trinh thoat, bao ten tien trinh",
+          strncmp(r, expect, strlen(expect)) == 0 && strstr(r, ") bang SIGTERM\r\nEND 30 100 OK\r\n"));
+    int st = 0;
+    waitpid(p, &st, 0);
+    CHECK("KILL: tien trinh that su bi SIGTERM", WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
+
+    /* Tiến trình bỏ qua SIGTERM -> SIGKILL sau KILL_WAIT_MS */
+    p = spawn_sleeper(1);
+    snprintf(line, sizeof(line), "JOB 31 KILL %d", (int)p);
+    r = job(line, &opt, NULL);
+    waitpid(p, &st, 0);
+    CHECK("KILL: bo qua SIGTERM -> SIGKILL",
+          strstr(r, "khong thoat sau 500 ms -> da gui SIGKILL\r\nEND 31 100 OK\r\n") != NULL &&
+          WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+
+    /* pid không tồn tại: con đã thoát và được thu dọn */
+    p = fork();
+    if (p == 0)
+        _exit(0);
+    waitpid(p, NULL, 0);
+    snprintf(line, sizeof(line), "JOB 32 KILL %d", (int)p);
+    snprintf(expect, sizeof(expect), "END 32 309 NO_SUCH_PROCESS\r\n");
+    CHECK("KILL: pid khong ton tai -> 309", is(job(line, &opt, NULL), expect));
+
+    snprintf(line, sizeof(line), "JOB 33 KILL %d", (int)getpid());
+    CHECK("KILL: chinh agent -> 307", is(job(line, &opt, NULL), "END 33 307 FORBIDDEN\r\n"));
+    CHECK("KILL: pid 1 -> 201", is(job("JOB 34 KILL 1", &opt, NULL), "END 34 201 BAD_SYNTAX\r\n"));
+    CHECK("KILL: pid khong phai so -> 201", is(job("JOB 35 KILL 12a", &opt, NULL),
+          "END 35 201 BAD_SYNTAX\r\n"));
+    CHECK("KILL: thieu pid -> 201", is(job("JOB 36 KILL", &opt, NULL), "END 36 201 BAD_SYNTAX\r\n"));
+    CHECK("KILL: pid qua 9 chu so -> 201", is(job("JOB 37 KILL 1234567890", &opt, NULL),
+          "END 37 201 BAD_SYNTAX\r\n"));
+}
+
 static void test_run_command(void)
 {
     JobCtx ctx = { -1, 1, 0, 0, 0, 0 };     /* max_lines = 0: không gửi gì */
@@ -306,6 +367,7 @@ int main(void)
     test_ps();
     test_power();
     test_exec();
+    test_kill();
     test_run_command();
     test_send_error();
 

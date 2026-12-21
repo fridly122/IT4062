@@ -300,11 +300,13 @@ static void test_control_errors(void)
     const char *bad[] = {
         "NOTIFY pc03", "NOTIFY pc03 co\ttab", "PS", "PS pc03 x", "POWER pc03", "POWER pc03 off",
         "EXEC pc03", "PS pc/03", "NOTIFY  pc03 hi",
+        "KILL pc03", "KILL pc03 1", "KILL pc03 0", "KILL pc03 12a", "KILL pc03 -5",
+        "KILL pc03 1234567890", "KILL pc03 12 34",
     };
     int all = 1;
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
         all = all && is(req(c, bad[i]), "201 BAD_SYNTAX\r\n");
-    CHECK("lenh dieu khien sai cu phap (9 truong hop) -> 201", all);
+    CHECK("lenh dieu khien sai cu phap (16 truong hop, ca KILL) -> 201", all);
 
     /* Nội dung dài: vừa MAX_LINE khi gửi lên nhưng dòng JOB tạo ra sẽ quá dài */
     char line[MAX_LINE];
@@ -390,6 +392,14 @@ static void test_jobs(void)
     snprintf(line, sizeof(line), "END %d 100 OK", id);
     req(ag, line);
     CHECK("POWER: 130 RESULT 0", is(got(ad), "130 RESULT 0\r\n"));
+
+    req(ad, "KILL pc04 4321");
+    id = job_of_admin(ad)->id;
+    snprintf(expect, sizeof(expect), "JOB %d KILL 4321\r\n", id);
+    CHECK("KILL: dong JOB co pid", is(got(ag), expect));
+    snprintf(line, sizeof(line), "END %d 309 NO_SUCH_PROCESS", id);
+    req(ag, line);
+    CHECK("KILL: agent tra 309 -> admin nhan 309", is(got(ad), "309 NO_SUCH_PROCESS\r\n"));
 
     req(ad, "EXEC pc04 ls -la /tmp");
     id = job_of_admin(ad)->id;

@@ -10,7 +10,7 @@ bin/server, bin/agent, bin/admin và kiểm tra hành vi của chúng như ngư�
   - khoá agent (agent.key): server/agent đọc file khoá, agent sai/thiếu khoá bị từ chối.
   - agent : sai tham số, không có server, server từ chối (304) / ngắt khi chờ HELLO,
             server gửi dòng lạ / dòng quá dài / ngắt giữa job (dùng server GIẢ viết bằng Python).
-  - admin : điều khiển bằng bàn phím giả (stdin): đủ menu 0-7 và các thông báo lỗi,
+  - admin : điều khiển bằng bàn phím giả (stdin): đủ menu và các thông báo lỗi,
             với 1 agent giả tự trả lời job chạy trong thread.
 
 Chỉ dùng thư viện chuẩn Python 3. In PASS/FAIL, trả mã 1 nếu có FAIL.
@@ -301,6 +301,11 @@ class AutoAgent(threading.Thread):
                 self.a.reply(jid, ["  PID %CPU COMMAND", "    1  0.1 init"])
             elif typ == "POWER":
                 self.a.reply(jid, ["SIMULATED " + arg])
+            elif typ == "KILL":
+                if arg == "999":
+                    self.a.reply(jid, [], "309 NO_SUCH_PROCESS")
+                else:
+                    self.a.reply(jid, ["da ket thuc pid %s (sleep) bang SIGTERM" % arg])
             elif arg.startswith("cam"):
                 self.a.reply(jid, [], "307 FORBIDDEN")
             elif arg.startswith("hong"):
@@ -328,7 +333,7 @@ def test_admin_menu(tmp):
     try:
         # --- Phiên 1: chưa đăng nhập, chưa có máy nào ---
         code, out = admin_session(port, [
-            "9",                                # Lựa chọn không hợp lệ
+            "99",                               # Lựa chọn không hợp lệ
             "2",                                # Xem danh sách khi chưa đăng nhập
             "7",                                # Đăng xuất khi chưa đăng nhập
             "4", "1",                           # Chọn theo STT khi chưa xem danh sách
@@ -377,6 +382,10 @@ def test_admin_menu(tmp):
             "6", "1", "uptime", "y",
             "6", "1", "cam lenh", "y",          # Agent trả 307
             "6", "1", "hong", "y",              # Agent trả 500 -> "Loi:"
+            "8", "1", "abc",                    # PID sai
+            "8", "1", "1234", "n",              # Huỷ
+            "8", "1", "1234", "y",              # KILL thành công
+            "8", "1", "999", "y",               # 309
             "7",
             "4", "pc01",                        # Sau đăng xuất -> 300
             # Hết input (Ctrl+D) -> admin tự thoát
@@ -395,18 +404,23 @@ def test_admin_menu(tmp):
               "Sai cu phap" in out and "Khong tim thay may nay" in out and
               "May dang offline" in out and out.count("Ban can dang nhap truoc") == 1)
         check("admin: PS in bang tien trinh", "    1  0.1 init" in out)
-        check("admin: POWER: lua chon sai, huy, reboot", out.count("Da huy") == 2 and
+        check("admin: POWER: lua chon sai, huy, reboot", out.count("Da huy") >= 2 and
               "SIMULATED reboot" in out and out.count("Lua chon khong hop le") == 1)
         check("admin: EXEC: ket qua, 307 -> may tu choi, 500 -> Loi",
               "ket qua cua uptime" in out and "May tu choi lenh nay" in out and
               "=> Loi: 500 SERVER_ERR" in out)
+        check("admin: KILL: PID sai, huy, thanh cong, 309 -> thong bao de hieu",
+              "PID phai la so nguyen" in out and out.count("Da huy") == 3 and
+              "da ket thuc pid 1234 (sleep) bang SIGTERM" in out and
+              "Khong co tien trinh voi PID nay" in out, out[-800:])
         check("admin: dang xuat, het input (Ctrl+D) -> thoat gon, ma 0",
               "Da dang xuat" in out and code == 0 and "<- 101 BYE" in out, out[-300:])
 
         # --- Phiên 3: hết input giữa chừng ở từng bước nhập ---
         ok = True
         for lines in (["1", "admin"], ["3"], ["3", "pc01"], ["5", "pc01"], ["5", "pc01", "1"],
-                      ["1", "admin", "123456", "6", "pc01", "ls"]):
+                      ["1", "admin", "123456", "6", "pc01", "ls"], ["8", "pc01"],
+                      ["8", "pc01", "1234"]):
             code, out = admin_session(port, lines)
             ok = ok and code == 0 and "<- 101 BYE" in out
         check("admin: het input o moi buoc nhap -> van thoat gon", ok)

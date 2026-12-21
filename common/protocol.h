@@ -24,6 +24,7 @@
 
 #define JOB_TIMEOUT         10      /* Server chờ kết quả 1 job tối đa 10 giây */
 #define EXEC_TIMEOUT        5       /* Agent chạy lệnh EXEC/PS tối đa 5 giây */
+#define KILL_WAIT_MS        2000    /* KILL: chờ tiến trình tự thoát sau SIGTERM, quá thì SIGKILL */
 #define MAX_JOB_LINES       200     /* Số dòng output tối đa của 1 job */
 
 #define LINE_END            "\r\n"  /* Ký tự kết thúc mỗi dòng */
@@ -44,6 +45,7 @@
 #define CMD_PS              "PS"            /* PS <hostname> */
 #define CMD_POWER           "POWER"         /* POWER <hostname> shutdown|reboot */
 #define CMD_EXEC            "EXEC"          /* EXEC <hostname> <câu lệnh...> */
+#define CMD_KILL            "KILL"          /* KILL <hostname> <pid> */
 
 /* Cả hai */
 #define CMD_QUIT            "QUIT"          /* QUIT */
@@ -57,6 +59,7 @@
 #define JOB_PS              CMD_PS          /* JOB <id> PS */
 #define JOB_POWER           CMD_POWER       /* JOB <id> POWER shutdown|reboot */
 #define JOB_EXEC            CMD_EXEC        /* JOB <id> EXEC <câu lệnh...> */
+#define JOB_KILL            CMD_KILL        /* JOB <id> KILL <pid> */
 
 #define POWER_SHUTDOWN      "shutdown"
 #define POWER_REBOOT        "reboot"
@@ -93,6 +96,7 @@
 #define RES_AGENT_OFFLINE       306     /* AGENT_OFFLINE */
 #define RES_FORBIDDEN           307     /* FORBIDDEN - agent không cho phép lệnh này */
 #define RES_BUSY                308     /* BUSY - admin đang chờ kết quả 1 job khác */
+#define RES_NO_SUCH_PROCESS     309     /* NO_SUCH_PROCESS - KILL: không có tiến trình pid này */
 
 /* 5xx - Lỗi server / agent */
 #define RES_SERVER_ERR          500     /* SERVER_ERR */

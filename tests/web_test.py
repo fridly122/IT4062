@@ -155,6 +155,11 @@ def test_web(tmp):
         check("POWER reboot: 130", r["code"] == 130 and r["lines"] == ["SIMULATED reboot"], r)
         st, r = b.job("EXEC", "pc01", "uptime")
         check("EXEC: 130 + output", r["code"] == 130 and r["lines"][0] == "ket qua cua uptime", r)
+        st, r = b.job("KILL", "pc01", "4321")
+        check("KILL: 130 + ket qua", r["code"] == 130 and
+              r["lines"] == ["da ket thuc pid 4321 (sleep) bang SIGTERM"], r)
+        st, r = b.job("KILL", "pc01", "999")
+        check("KILL pid khong ton tai: code 309", r["code"] == 309 and r["name"] == "NO_SUCH_PROCESS", r)
         st, r = b.job("EXEC", "pc01", "cam lenh")
         check("EXEC bi tu choi: code 307, name FORBIDDEN",
               st == 200 and r["code"] == 307 and r["name"] == "FORBIDDEN" and r["lines"] == [], r)
@@ -166,10 +171,11 @@ def test_web(tmp):
         check("hostname sai -> code 201 tu server", r["code"] == 201, r)
 
         bad = [("POWER", "pc01", "off"), ("NOTIFY", "pc01", "   "), ("XYZ", "pc01", "a"),
-               ("EXEC", "pc01", "x" * 1000), ("PS", "a b", "")]
+               ("EXEC", "pc01", "x" * 1000), ("PS", "a b", ""), ("KILL", "pc01", "12a"),
+               ("KILL", "pc01", ""), ("KILL", "pc01", "1234567890")]
         ok = all(b.job(*x)[0] == 400 for x in bad)
         st, r = b.call("/api/job", {"type": "PS"})
-        check("lenh sai (tham so POWER, noi dung trong, loai la, qua dai, host sai, thieu host) -> 400",
+        check("lenh sai (tham so POWER/KILL, noi dung trong, loai la, qua dai, host sai, thieu host) -> 400",
               ok and st == 400)
 
         # Request HTTP sai định dạng / kết nối mở rồi đóng

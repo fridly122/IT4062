@@ -263,6 +263,16 @@ def run_real_agent_tests(port):
           out == ["[killed after %ds]" % EXEC_TIMEOUT] and EXEC_TIMEOUT - 0.5 < took < EXEC_TIMEOUT + 2,
           "%r sau %.1fs" % (out, took))
 
+    # KILL: tiến trình thật do test tạo ra (agent không cần --allow-exec)
+    victim = subprocess.Popen(["sleep", "60"])
+    head, out = job(a, "KILL real02 %d" % victim.pid, 5)
+    victim.wait(3)
+    check("agent that: KILL -> SIGTERM, tien trinh that su ket thuc",
+          head == "130 RESULT 1" and out[0] == "da ket thuc pid %d (sleep) bang SIGTERM" % victim.pid
+          and victim.returncode == -signal.SIGTERM, repr((head, out, victim.returncode)))
+    a.send("KILL real02 %d" % victim.pid)
+    check("agent that: KILL pid da ket thuc -> 309 NO_SUCH_PROCESS", a.recv(5) == "309 NO_SUCH_PROCESS")
+
     a.send("LIST_AGENTS")
     head, lines = a.recv_multi()
     row = [l for l in lines if l.startswith("real01 ")]

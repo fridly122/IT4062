@@ -124,6 +124,10 @@
   .note { background: #fff7e6; border: 1px solid #f3d9a4; color: #7a5300; padding: 8px 12px;
           border-radius: 8px; font-size: 13px; margin-bottom: 12px; }
   .choice { display: flex; gap: 10px; margin-bottom: 12px; }
+  .killrow { margin-bottom: 10px; }
+  .out .ln { display: block; min-height: 1.35em; }
+  .killrow ~ #m-result .ln { cursor: pointer; }
+  .killrow ~ #m-result .ln:hover { background: #e8effd; }
   .choice label { flex: 1; border: 1px solid var(--line); border-radius: 10px; padding: 12px;
                   font-weight: 500; cursor: pointer; }
   .choice input { width: auto; margin-right: 6px; }
@@ -258,12 +262,14 @@ const CODE_TEXT = {
   300: "Phiên đăng nhập không còn hiệu lực",
   305: "Không tìm thấy máy này",
   306: "Máy đang offline (hoặc vừa mất kết nối)",
-  307: "Máy từ chối lệnh: agent chưa bật quyền (--allow-exec / --allow-power)",
+  307: "Máy từ chối lệnh: không đủ quyền (agent chưa bật --allow-exec, hoặc tiến trình của user khác)",
   308: "Đang chờ kết quả lệnh trước",
+  309: "Không có tiến trình với PID này",
   500: "Máy báo lỗi khi thực hiện lệnh",
   502: "Máy không trả lời trong 10 giây",
 };
-const JOB_NAME = { NOTIFY: "Thông báo", PS: "Xem tiến trình", POWER: "Nguồn", EXEC: "Chạy lệnh" };
+const JOB_NAME = { NOTIFY: "Thông báo", PS: "Xem tiến trình", POWER: "Nguồn", EXEC: "Chạy lệnh",
+                   KILL: "Kết thúc tiến trình" };
 
 /* ==================== Đăng nhập ==================== */
 let user = "";
@@ -473,7 +479,7 @@ async function jobInModal(type, host, arg, buttons) {
   const ok = res.code === 130;
   box.innerHTML = `<div class="status ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"} ${esc(describe(res))}
       <span style="font-weight:400;opacity:.7"> · ${ms} ms</span></div>` +
-    (res.lines.length ? `<pre class="out">${esc(res.lines.join("\n"))}</pre>` : "");
+    (res.lines.length ? `<pre class="out">${res.lines.map((l) => `<span class="ln">${esc(l)}</span>`).join("")}</pre>` : "");
   log(ok ? "ok" : "bad", `${JOB_NAME[type]} → <b>${esc(host)}</b>${arg ? ": " + esc(arg) : ""} — ${esc(describe(res))}`);
   for (const b of buttons) b.disabled = false;
   return res;
@@ -491,9 +497,27 @@ function openAction(type, host) {
         jobInModal("NOTIFY", host, t, [this]);
       }]]);
   } else if (type === "PS") {
-    modal(`Tiến trình trên ${host}`, result, [["Làm mới", "", function () { jobInModal("PS", host, "", [this]); }],
-                                              ["Đóng", "primary", closeModal]]);
+    /* Danh sách tiến trình + ô nhập PID để kết thúc (KILL: SIGTERM, 2 giây sau SIGKILL) */
+    modal(`Tiến trình trên ${host}`,
+      `<div class="killrow"><label for="m-pid">Kết thúc tiến trình — PID</label>
+         <input id="m-pid" type="text" inputmode="numeric" placeholder="Bấm vào 1 dòng để chọn, hoặc gõ PID"
+                spellcheck="false"></div>${result}`,
+      [["Làm mới", "", function () { jobInModal("PS", host, "", [this]); }],
+       ["Kết thúc", "danger", async function () {
+         const pid = $("m-pid").value.trim();
+         if (!/^[0-9]{1,9}$/.test(pid) || pid === "0" || pid === "1") return $("m-pid").focus();
+         if (!confirm(`Kết thúc tiến trình PID ${pid} trên máy ${host}?`)) return;
+         const res = await jobInModal("KILL", host, pid, [this]);
+         if (res.code === 130) toast(res.lines.join(" "));
+       }],
+       ["Đóng", "primary", closeModal]]);
     jobInModal("PS", host, "", []);
+    /* Bấm vào 1 dòng của bảng tiến trình -> điền PID (cột đầu) */
+    $("m-result").addEventListener("click", (e) => {
+      const ln = e.target.closest(".ln");
+      const m = ln && ln.textContent.trim().match(/^([0-9]+)\s/);
+      if (m) { $("m-pid").value = m[1]; $("m-pid").focus(); }
+    });
   } else if (type === "POWER") {
     modal(`Nguồn máy ${host}`,
       `<div class="note">Mặc định agent chỉ <b>giả lập</b> (trả về "SIMULATED ..."). Chỉ khi agent chạy với

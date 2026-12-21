@@ -1,5 +1,5 @@
 /*
- * agent/jobs.c - Thực hiện JOB: NOTIFY, PS, POWER, EXEC
+ * agent/jobs.c - Thực hiện JOB: NOTIFY, PS, POWER, EXEC, KILL
  *
  * PS, EXEC (và POWER thật) đều chạy 1 câu lệnh shell qua run_command():
  *   - fork() tạo tiến trình con; con chạy "/bin/sh -c <lệnh>", stdout + stderr
@@ -358,6 +358,78 @@ static int job_exec(JobCtx *ctx, const char *cmd, const AgentOptions *opt)
     return RES_OK;
 }
 
+/* Đọc 1 cột thông tin của tiến trình pid bằng lệnh ps, vd field "comm" (tên) hoặc
+ * "state" (trạng thái, 'Z' = zombie). out = "" nếu không có tiến trình đó. */
+static void ps_field(long pid, const char *field, char *out, int size)
+{
+    out[0] = '\0';
+    char cmd[64];
+    snprintf(cmd, sizeof(cmd), "ps -p %ld -o %s= 2>/dev/null", pid, field);
+    FILE *f = popen(cmd, "r");          /* popen: chạy lệnh, đọc stdout của nó như 1 file */
+    if (f == NULL)
+        return;
+    char buf[256];
+    if (fgets(buf, sizeof(buf), f) != NULL) {
+        buf[strcspn(buf, "\r\n")] = '\0';
+        const char *p = buf;
+        while (*p == ' ')
+            p++;
+        const char *base = strrchr(p, '/');  /* macOS in cả đường dẫn: chỉ lấy tên */
+        snprintf(out, size, "%s", base ? base + 1 : p);
+    }
+    pclose(f);
+}
+
+/* Tiến trình còn chạy không. Tiến trình đã chết nhưng tiến trình cha chưa thu dọn
+ * (zombie) vẫn trả lời kill(pid, 0), nên phải xem thêm trạng thái. */
+static int process_alive(long pid)
+{
+    if (kill((pid_t)pid, 0) < 0 && errno == ESRCH)
+        return 0;
+    char state[16];
+    ps_field(pid, "state", state, sizeof(state));
+    return state[0] != '\0' && state[0] != 'Z';
+}
+
+/* KILL <pid>: gửi SIGTERM (cho tiến trình cơ hội tự dọn dẹp), chờ tối đa KILL_WAIT_MS,
+ * còn chạy thì SIGKILL (không chặn được). */
+static int job_kill(JobCtx *ctx, const char *arg)
+{
+    char *end;
+    long pid = strtol(arg, &end, 10);
+    if (arg[0] < '0' || arg[0] > '9' || *end != '\0' || pid < 2 || strlen(arg) > 9)
+        return RES_BAD_SYNTAX;
+    if (pid == (long)getpid()) {
+        printf("[agent] tu choi KILL chinh agent (pid %ld)\n", pid);
+        return RES_FORBIDDEN;
+    }
+
+    char name[64];
+    ps_field(pid, "comm", name, sizeof(name));
+    if (kill((pid_t)pid, SIGTERM) < 0) {
+        /* ESRCH: không có pid này; EPERM: tiến trình của user khác (agent không phải root) */
+        printf("[agent] KILL %ld: %s\n", pid, strerror(errno));
+        return errno == ESRCH ? RES_NO_SUCH_PROCESS : RES_FORBIDDEN;
+    }
+    printf("[agent] KILL %ld (%s): da gui SIGTERM\n", pid, name);
+
+    char msg[128];
+    long long deadline = now_ms() + KILL_WAIT_MS;
+    while (now_ms() < deadline) {
+        if (!process_alive(pid)) {
+            snprintf(msg, sizeof(msg), "da ket thuc pid %ld (%s) bang SIGTERM", pid, name);
+            job_output(ctx, msg);
+            return RES_OK;
+        }
+        usleep(100000);                 /* 100 ms */
+    }
+    kill((pid_t)pid, SIGKILL);
+    snprintf(msg, sizeof(msg), "pid %ld (%s) khong thoat sau %d ms -> da gui SIGKILL",
+             pid, name, KILL_WAIT_MS);
+    job_output(ctx, msg);
+    return RES_OK;
+}
+
 /* Tên mã kết quả dùng trong END */
 static const char *code_name(int code)
 {
@@ -365,6 +437,7 @@ static const char *code_name(int code)
     case RES_OK:         return "OK";
     case RES_BAD_SYNTAX: return "BAD_SYNTAX";
     case RES_FORBIDDEN:  return "FORBIDDEN";
+    case RES_NO_SUCH_PROCESS: return "NO_SUCH_PROCESS";
     default:             return "SERVER_ERR";
     }
 }
@@ -418,6 +491,8 @@ int handle_job(int fd, const char *line, const AgentOptions *opt)
                ? job_power(&ctx, args, opt) : RES_BAD_SYNTAX;
     else if (strcmp(type, JOB_EXEC) == 0)
         code = args[0] ? job_exec(&ctx, args, opt) : RES_BAD_SYNTAX;
+    else if (strcmp(type, JOB_KILL) == 0)
+        code = job_kill(&ctx, args);
     else
         code = RES_BAD_SYNTAX;          /* Loại job lạ */
 
